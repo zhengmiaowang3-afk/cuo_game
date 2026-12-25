@@ -1095,3 +1095,31 @@ $('bottom-restart').onclick = () => { if (online.mode === 'online') { leaveRoom(
 })();
 renderOnlineChrome();
 fresh();
+
+// PWA：注册 Service Worker（离线壳缓存；不支持或被禁用时静默跳过）
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  });
+}
+
+// PWA：浏览器支持安装时，在信息页显示「安装到桌面」
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installPrompt = e;
+  const btn = $('install-app');
+  if (btn) btn.hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  const btn = $('install-app');
+  if (btn) btn.hidden = true;
+});
+$('install-app').onclick = async () => {
+  if (!installPrompt) { showToast('浏览器暂未提供安装入口，可在浏览器菜单选「添加到主屏幕」'); return; }
+  installPrompt.prompt();
+  try { await installPrompt.userChoice; } catch (e) {}
+  installPrompt = null;
+  $('install-app').hidden = true;
+};

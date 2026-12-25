@@ -85,6 +85,22 @@ test('静态页、健康检查、路径穿越防护', async () => {
   assert.ok((js.headers.get('content-type') || '').includes('javascript'));
   const css = await fetch(base + '/style.css');
   assert.equal(css.status, 200);
+  // PWA：manifest / service worker / 图标可访问，MIME 正确
+  const mf = await fetch(base + '/manifest.webmanifest');
+  assert.equal(mf.status, 200);
+  assert.ok((mf.headers.get('content-type') || '').includes('manifest+json'));
+  const manifest = await mf.json();
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(manifest.icons.some(i => i.sizes === '192x192') && manifest.icons.some(i => i.sizes === '512x512'));
+  for (const icon of manifest.icons) {
+    const ir = await fetch(base + icon.src);
+    assert.equal(ir.status, 200, icon.src);
+    assert.ok((ir.headers.get('content-type') || '').startsWith('image/png'));
+  }
+  const sw = await fetch(base + '/sw.js');
+  assert.equal(sw.status, 200);
+  assert.ok((sw.headers.get('content-type') || '').includes('javascript'));
+  assert.ok(html.includes('rel="manifest"') && html.includes('name="theme-color"'));
   const trav = await fetch(base + '/..%2f..%2fetc/passwd');
   assert.ok(trav.status === 404 || trav.status === 403);
 });

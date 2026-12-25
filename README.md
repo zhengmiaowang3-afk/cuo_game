@@ -44,11 +44,19 @@ npm test
 - 账户页：修改昵称、班级姓名、密码、头像；战绩统计与 9 级称号（菜狗 → 搓宗）
 - 页面底部更新公告（v1.4）
 
+## PWA / 安装到手机桌面
+
+- 网页支持安装为独立 App：`public/manifest.webmanifest`（standalone、竖屏、图标 192/512 + maskable）、`public/sw.js`（离线壳缓存，只缓存静态资源，不缓存 `/api/`、`/avatars/`、`/healthz`）和 `public/icons/` 图标。
+- 手机 Chrome：菜单 →「添加到主屏幕 / 安装应用」；也可以打开页面 → 信息页 →「安装到桌面」（支持时显示）。
+- 桌面 Chrome/Edge 地址栏会出现安装图标；iOS Safari 用「分享 → 添加到主屏幕」。
+- Service Worker 必须走 HTTPS 或 localhost 才会注册；Render 的 `https://…onrender.com` 满足条件。
+
 ## 文件
 
 - `server.js` 静态服务 + WebSocket 房间结算 + 账户 API（`/api/register`、`/api/login`、`/api/me`、`/api/account`、`/api/avatar`、`/api/stats/ai`）
 - `public/rules.js` 规则引擎
 - `public/index.html`、`app.js`、`style.css` 页面
+- `public/manifest.webmanifest`、`public/sw.js`、`public/icons/`、`public/favicon.ico` PWA 配置与图标
 - `test/` 规则测试与联机集成测试
 - `data/` 账户与头像存储（运行时生成，已加入 .gitignore）
 
