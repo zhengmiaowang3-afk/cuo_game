@@ -54,7 +54,16 @@ async function initStorage() {
   if (USE_DB) {
     const pg = await import('pg');
     const Pool = pg.Pool || pg.default.Pool;
-    pool = new Pool({ connectionString: DATABASE_URL, connectionTimeoutMillis: 8000, ssl: /sslmode=disable/.test(DATABASE_URL) ? false : { rejectUnauthorized: false } });
+    // pg 8 会对连接串里的 sslmode=require/prefer/verify-ca 打安全警告（未来版本语义会变）。
+    // 这里自己处理 SSL：去掉 sslmode / channel_binding，再显式传 ssl。
+    let dbUrl = DATABASE_URL;
+    try {
+      const u = new URL(DATABASE_URL);
+      u.searchParams.delete('sslmode');
+      u.searchParams.delete('channel_binding');
+      dbUrl = u.toString();
+    } catch {}
+    pool = new Pool({ connectionString: dbUrl, connectionTimeoutMillis: 8000, ssl: /sslmode=disable/.test(DATABASE_URL) ? false : { rejectUnauthorized: false } });
     try {
       for (const stmt of SCHEMA_SQL) await pool.query(stmt);
       const res = await pool.query('SELECT * FROM cuoshou_accounts');
