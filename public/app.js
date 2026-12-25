@@ -1,9 +1,8 @@
-import { MOVES, ORDER, CAP, canUse, resolveRound } from '/rules.js';
-import { emptyEventState, applyRoundEvents } from '/events.js';
+import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound } from '/rules.js';
 
 const $ = id => document.getElementById(id);
 const SKILL = { easy: 0.35, normal: 0.62, hard: 0.78 };
-const DIFF_NAME = { easy: '简单', normal: '普通', hard: '困难' };
+const DIFF_NAME = { easy: '菜狗', normal: '入门', hard: '搓区' };
 
 const online = {
   mode: 'single', active: false, ws: null, code: null, token: null, seat: null,
@@ -12,6 +11,199 @@ const online = {
   reconnectTimer: null, reconnectDelay: 500, intentional: false, paused: false,
   startedForGame: false,
 };
+
+// ===== 账号系统 =====
+const DEFAULT_AVATAR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#dbe5e3"/><circle cx="32" cy="24" r="11" fill="#0f7f78"/><path d="M12 58c2-12 10-18 20-18s18 6 20 18z" fill="#0f7f78"/></svg>';
+const DEFAULT_AVATAR_URL = 'data:image/svg+xml;utf8,' + encodeURIComponent(DEFAULT_AVATAR);
+const TITLES = [
+  { name: '菜狗', desc: '默认称号', req: [] },
+  { name: '搓人', desc: '游玩 AI 对战 1 次', req: ['游玩 AI 对战 1 次'] },
+  { name: '搓王', desc: '获胜 AI 对战 10 次', req: ['获胜 AI 对战 10 次'] },
+  { name: '搓圣', desc: '获胜 AI 对战 20 次，游玩联机对战 10 次', req: ['获胜 AI 对战 20 次', '游玩联机对战 10 次'] },
+  { name: '搓帝', desc: '获胜 AI 对战 50 次，获胜联机对战 3 次', req: ['获胜 AI 对战 50 次', '获胜联机对战 3 次'] },
+  { name: '搓仙', desc: '获胜 AI 对战 70 次，获胜联机对战 10 次', req: ['获胜 AI 对战 70 次', '获胜联机对战 10 次'] },
+  { name: '搓尊', desc: '获胜 AI 对战 100 次，获胜联机对战 20 次', req: ['获胜 AI 对战 100 次', '获胜联机对战 20 次'] },
+  { name: '搓祖', desc: '获胜 AI 对战 150 次，获胜联机对战 30 次', req: ['获胜 AI 对战 150 次', '获胜联机对战 30 次'] },
+  { name: '搓宗', desc: '获胜 AI 对战 200 次，获胜联机对战 50 次', req: ['获胜 AI 对战 200 次', '获胜联机对战 50 次'] },
+];
+const user = {
+  token: (() => { try { return localStorage.getItem('cuoshou_session') || ''; } catch (e) { return ''; } })(),
+  account: null,
+};
+const guest = { active: false, name: '匿名玩家' };
+let guestIntent = null;
+function setSession(token, account) {
+  user.token = token || ''; user.account = account || null;
+  try {
+    if (user.token) localStorage.setItem('cuoshou_session', user.token);
+    else localStorage.removeItem('cuoshou_session');
+  } catch (e) {}
+  updateAccountUI();
+}
+async function api(path, body) {
+  const opts = { method: body ? 'POST' : 'GET', headers: {} };
+  if (user.token) opts.headers.Authorization = 'Bearer ' + user.token;
+  if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const res = await fetch(path, opts);
+  let data = {}; try { data = await res.json(); } catch (e) {}
+  return data;
+}
+function avatarSrc(url) { return url || DEFAULT_AVATAR_URL; }
+function updateAccountUI() {
+  const a = user.account;
+  $('nav-account').textContent = a ? (a.nickname || a.account) : (guest.active ? '匿名中' : '注册 / 登录');
+  const label = $('dock-account-label');
+  if (label) label.textContent = a ? '账户' : (guest.active ? '匿名' : '账户');
+  const gb = $('auth-guest');
+  if (gb) gb.style.display = a ? 'none' : '';
+}
+function profileHTML(p, isMe) {
+  const avatar = avatarSrc(p && p.avatar);
+  const name = escapeHTML((p && (p.nickname || p.account)) || (isMe ? '你' : '等待对手'));
+  const title = p && p.title ? '<span class="tag">' + escapeHTML(p.title) + '</span>' : '';
+  const sub = p && p.className && p.realName
+    ? '<div class="who-sub">' + escapeHTML(p.className + ' ' + p.realName) + '</div>' : '';
+  return '<div class="who-id"><img class="who-avatar" src="' + avatar + '" alt=""><div class="who-meta"><b>' + name + '</b>' + sub + '</div>' + title + '</div>';
+}
+function escapeHTML(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function openSheet(id) { $(id).classList.add('open'); }
+function closeSheet(id) { $(id).classList.remove('open'); }
+document.querySelectorAll('[data-close-sheet]').forEach(b => {
+  b.onclick = () => closeSheet(b.dataset.closeSheet);
+});
+document.querySelectorAll('.sheet-mask').forEach(m => {
+  m.addEventListener('click', e => { if (e.target === m) closeSheet(m.id); });
+});
+function showToast(text, bad) {
+  const el = $('toast');
+  el.textContent = text || '';
+  el.className = 'toast show' + (bad ? ' bad' : '');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { el.className = 'toast'; }, 2600);
+}
+function readAvatarFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) { resolve(null); return; }
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { reject(new Error('仅支持 PNG / JPG / WebP / GIF 图片。')); return; }
+    if (file.size > 512 * 1024) { reject(new Error('头像不能超过 512KB。')); return; }
+    const fr = new FileReader();
+    fr.onload = () => resolve({ mime: file.type, data: String(fr.result) });
+    fr.onerror = () => reject(new Error('读取图片失败。'));
+    fr.readAsDataURL(file);
+  });
+}
+function formAccount() {
+  return {
+    email: $('auth-email').value.trim(),
+    password: $('auth-password').value,
+    nickname: $('auth-nickname').value.trim(),
+    className: $('auth-class').value.trim(),
+    realName: $('auth-realname').value.trim(),
+  };
+}
+function setAuthMode(reg) {
+  $('auth-title').textContent = reg ? '注册账户' : '登录账户';
+  $('auth-submit').textContent = reg ? '注册并登录' : '登录';
+  $('auth-nickname-row').hidden = !reg;
+  $('auth-class-row').hidden = !reg;
+  $('auth-realname-row').hidden = !reg;
+  $('auth-switch').textContent = reg ? '已有账户？去登录' : '还没有账户？去注册';
+  $('auth-switch').onclick = () => setAuthMode(!reg);
+  $('auth-error').textContent = '';
+}
+setAuthMode(false);
+$('auth-guest').onclick = () => {
+  setSession('', null);
+  guest.active = true;
+  guest.name = '匿名玩家';
+  const intent = guestIntent; guestIntent = null;
+  closeSheet('auth-sheet');
+  showToast('匿名游玩中：数据不会保存');
+  updateAccountUI();
+  if (intent === 'online' && online.mode !== 'online') switchMode('online');
+  else render();
+};
+$('auth-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const reg = $('auth-nickname-row').hidden === false;
+  const body = formAccount();
+  if (!reg) { delete body.nickname; delete body.className; delete body.realName; }
+  $('auth-submit').disabled = true;
+  try {
+    const res = await api(reg ? '/api/register' : '/api/login', body);
+    if (!res.ok) { $('auth-error').textContent = res.error || '操作失败。'; return; }
+    setSession(res.token, res.account);
+    guest.active = false; guest.name = '';
+    closeSheet('auth-sheet');
+    $('auth-password').value = '';
+    const intent = guestIntent; guestIntent = null;
+    showToast(reg ? '注册成功，欢迎 ' + res.account.nickname : '欢迎回来，' + res.account.nickname);
+    if (intent === 'online' && online.mode !== 'online') switchMode('online');
+    if (online.mode === 'online') render();
+  } catch (err) { $('auth-error').textContent = '无法连接服务器。'; }
+  finally { $('auth-submit').disabled = false; }
+});
+function renderAccountPage() {
+  const a = user.account;
+  if (!a) {
+    $('acc-body').innerHTML = '<div class="hint">' + (guest.active ? '当前是匿名游玩：数据不会保存，退回到正式账户即可保存资料与战绩。' : '请先注册或登录账户，即可修改资料、查看称号与战绩。') + '</div><button type="button" class="btn primary wide" id="acc-go-auth">注册 / 登录</button>';
+    $('acc-go-auth').onclick = () => { closeSheet('account-sheet'); openSheet('auth-sheet'); };
+    return;
+  }
+  const s = a.stats || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
+  const stars = TITLES.map(t => {
+    const cur = t.name === a.title;
+    return '<div class="title-row' + (cur ? ' current' : '') + '"><div><b>' + t.name + '</b><span>' + t.desc + '</span></div><em>' + (cur ? '当前' : (t.req.join(' · '))) + '</em></div>';
+  }).join('');
+  $('acc-body').innerHTML =
+    '<div class="acc-hero"><img src="' + avatarSrc(a.avatar) + '" alt=""><div><b>' + escapeHTML(a.nickname) + '</b><div class="acc-sub">' + escapeHTML(a.account) + ' · ' + escapeHTML(a.title) + '</div>' + ((a.className || a.realName) ? '<div class="acc-sub">' + escapeHTML([a.className, a.realName].filter(Boolean).join(' ')) + '</div>' : '') + '</div></div>' +
+    '<div class="acc-stats"><div><b>' + s.aiPlayed + '</b><span>AI 对战</span></div><div><b>' + s.aiWins + '</b><span>AI 获胜</span></div><div><b>' + s.onlinePlayed + '</b><span>联机对战</span></div><div><b>' + s.onlineWins + '</b><span>联机获胜</span></div></div>' +
+    '<div class="subhead">称号</div><div class="title-list">' + stars + '</div>' +
+    '<div class="subhead">修改账户信息</div>' +
+    '<form id="acc-form" class="auth-form">' +
+    '<label>昵称<input class="field" id="acc-nickname" maxlength="12" value="' + escapeHTML(a.nickname) + '"></label>' +
+    '<label>班级（选填）<input class="field" id="acc-class" maxlength="20" value="' + escapeHTML(a.className) + '" placeholder="可留空"></label>' +
+    '<label>姓名（选填）<input class="field" id="acc-realname" maxlength="12" value="' + escapeHTML(a.realName) + '" placeholder="可留空"></label>' +
+    '<label>新密码（留空不修改）<input class="field" id="acc-password" type="password" autocomplete="new-password" placeholder="至少 4 个字符"></label>' +
+    '<label>头像（PNG/JPG/WebP/GIF，≤512KB）<input class="field" id="acc-avatar" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>' +
+    '<div class="acc-actions"><button type="submit" class="btn primary" id="acc-save">保存修改</button><button type="button" class="btn" id="acc-clear-avatar">恢复默认头像</button></div>' +
+    '<div class="auth-error" id="acc-error"></div></form>' +
+    '<button type="button" class="btn wide" id="acc-logout" style="margin-top:14px">退出登录</button>';
+  $('acc-save').onclick = async () => {
+    $('acc-error').textContent = '';
+    const body = {
+      nickname: $('acc-nickname').value.trim(),
+      className: $('acc-class').value.trim(),
+      realName: $('acc-realname').value.trim(),
+    };
+    if ($('acc-password').value) body.password = $('acc-password').value;
+    try {
+      const av = await readAvatarFile($('acc-avatar').files && $('acc-avatar').files[0]);
+      if (av) { body.avatar = av.data; body.avatarMime = av.mime; }
+    } catch (err) { $('acc-error').textContent = err.message; return; }
+    $('acc-save').disabled = true;
+    try {
+      const res = await api('/api/account', body);
+      if (!res.ok) { $('acc-error').textContent = res.error || '保存失败。'; return; }
+      setSession(user.token, res.account);
+      $('acc-password').value = '';
+      renderAccountPage();
+      showToast('账户信息已更新');
+      if (online.mode === 'online') render();
+    } catch (err) { $('acc-error').textContent = '无法连接服务器。'; }
+    finally { $('acc-save').disabled = false; }
+  };
+  $('acc-form').addEventListener('submit', e => { e.preventDefault(); $('acc-save').click(); });
+  $('acc-clear-avatar').onclick = async () => {
+    const res = await api('/api/avatar', { clear: true });
+    if (res.ok) { setSession(user.token, res.account); renderAccountPage(); showToast('已恢复默认头像'); }
+    else showToast(res.error || '操作失败', true);
+  };
+  $('acc-logout').onclick = () => { setSession('', null); renderAccountPage(); showToast('已退出登录'); if (online.mode === 'online') render(); };
+}
+$('nav-account').onclick = () => { renderAccountPage(); openSheet('account-sheet'); };
+updateAccountUI();
+if (user.token) api('/api/me').then(res => { if (res.ok && res.account) setSession(user.token, res.account); else setSession('', null); }).catch(() => {});
 
 // ===== 主题 =====
 const themeBtn = $('theme-btn');
@@ -39,7 +231,7 @@ function setDiff(d) {
   if (!DIFF_NAME[d]) return;
   $('diff').value = d;
   diffLabel.textContent = DIFF_NAME[d];
-  if (online.mode !== 'online') $('ai-tag').textContent = DIFF_NAME[d];
+  if (online.mode !== 'online') { try { render(); } catch (e) {} }
   diffMenu.querySelectorAll('.diff-opt').forEach(o => o.setAttribute('aria-selected', String(o.dataset.diff === d)));
   try { localStorage.setItem('cuoshou_diff', d); } catch (e) {}
 }
@@ -70,7 +262,7 @@ let savedDiff = null; try { savedDiff = localStorage.getItem('cuoshou_diff'); } 
 setDiff(savedDiff && DIFF_NAME[savedDiff] ? savedDiff : 'normal');
 
 // ===== 状态 =====
-let S = { round: 1, p: { qi: 0, ban: 0, defBan: 0 }, a: { qi: 0, ban: 0, defBan: 0 }, hist: [], aiHist: [], over: false, events: emptyEventState() };
+let S = { round: 1, p: { qi: 0, ban: 0, defBan: 0 }, a: { qi: 0, ban: 0, defBan: 0 }, hist: [], aiHist: [], over: false };
 
 function addLog(cls, text, round) {
   const d = document.createElement('div');
@@ -84,7 +276,7 @@ function addLog(cls, text, round) {
 
 function fresh() {
   if (online.mode === 'online') return;
-  S = { round: 1, p: { qi: 0, ban: 0, defBan: 0 }, a: { qi: 0, ban: 0, defBan: 0 }, hist: [], aiHist: [], over: false, events: emptyEventState() };
+  S = { round: 1, p: { qi: 0, ban: 0, defBan: 0 }, a: { qi: 0, ban: 0, defBan: 0 }, hist: [], aiHist: [], over: false };
   $('banner').innerHTML = '';
   $('log').innerHTML = '';
   addLog('r', '对战开始，双方各 0 气。选择你的行动。');
@@ -112,9 +304,15 @@ function render() {
     ? (online.game || { round: 0, p: { qi: 0, ban: 0 }, a: { qi: 0, ban: 0 }, over: false, winner: null })
     : S;
   online.round = inOnline && hasGame ? g.round : online.round;
-  $('p-name').textContent = inOnline ? (online.meName || '你') : '你';
-  $('a-name').textContent = inOnline ? (online.opponent ? online.opponent.name : '等待对手') : 'AI';
-  $('ai-tag').textContent = inOnline ? (online.opponent ? '好友' : '空位') : (DIFF_NAME[$('diff').value] || '普通');
+  const meProfile = inOnline && online.me ? online.me : (user.account ? {
+    nickname: user.account.nickname, account: user.account.account,
+    className: user.account.className, realName: user.account.realName,
+    avatar: user.account.avatar, title: user.account.title,
+  } : (guest.active ? { nickname: guest.name, account: '', className: '', realName: '', avatar: '', title: '' } : null));
+  $('p-who').innerHTML = profileHTML(meProfile, true);
+  $('a-who').innerHTML = inOnline
+    ? profileHTML(online.opponent, false)
+    : '<div class="who-id"><img class="who-avatar" src="' + DEFAULT_AVATAR_URL + '" alt=""><div class="who-meta"><b>AI</b></div><span class="tag">' + escapeHTML(DIFF_NAME[$('diff').value] || '入门') + '</span></div>';
   $('p-qi').textContent = hasGame ? g.p.qi : '0';
   $('a-qi').textContent = hasGame ? g.a.qi : '0';
   renderDots($('p-dots'), hasGame ? g.p.qi : 0);
@@ -142,7 +340,7 @@ function render() {
       b.className = 'act' + (id === 'row-atk' ? ' atk' : '') + (id === 'row-def' ? ' def' : '');
       b.disabled = !hasGame || g.over || !canUse(g, 'p', key) || locked;
       b.setAttribute('aria-label', m.name + (m.cost ? '，消耗 ' + m.cost + ' 气' : ''));
-      const cost = key === 'charge' ? '+1气' : (key === 'steal' ? '取1气' : (m.cost === 0 ? '免气' : m.cost + '气'));
+      const cost = key === 'charge' ? '+1气' : (key === 'steal' ? '对方攒气+2' : (m.cost === 0 ? '免气' : m.cost + '气'));
       b.innerHTML = '<span>' + m.name + '</span><span class="cost">' + cost + '</span>';
       b.onclick = () => { if (inOnline) sendMove(key); else play(key); };
       wrap.appendChild(b);
@@ -151,24 +349,60 @@ function render() {
   if (inOnline) renderOnlineChrome();
 }
 
-// ===== AI（单机）=====
+// ===== 纯规则模拟（与联机规则一致，仅供 AI 推演，不改 S） =====
+function simulateRound(state, pKey, aKey) {
+  const s = { round: state.round, p: { ...state.p }, a: { ...state.a }, over: false, winner: null };
+  const clamp = v => Math.max(-3, Math.min(CAP, v));
+  if (ATTACKS.includes(pKey) && pKey === aKey) {
+    s.p.qi = 0; s.a.qi = 0; s.round++;
+    return { next: s, over: false, winner: null };
+  }
+  s.p.qi = clamp(s.p.qi - MOVES[pKey].cost);
+  s.a.qi = clamp(s.a.qi - MOVES[aKey].cost);
+  let pg = 0, ag = 0, pcg = 0, acg = 0;
+  if (pKey === 'steal' && aKey !== 'chop') {
+    if (aKey === 'charge') { s.p.qi = clamp(s.p.qi + 2); pg = 2; }
+  }
+  if (aKey === 'steal' && pKey !== 'chop') {
+    if (pKey === 'charge') { s.a.qi = clamp(s.a.qi + 2); ag = 2; }
+  }
+  if (pKey === 'charge') { s.p.qi = clamp(s.p.qi + 1); pcg = 1; }
+  if (aKey === 'charge') { s.a.qi = clamp(s.a.qi + 1); acg = 1; }
+  function outcome(atk, def, target) {
+    if (atk === 'smallWave') return (def === 'smallShield' || def === 'fence') ? 'blocked' : true;
+    if (atk === 'bigWave') {
+      if (def === 'smallShield') { s[target].ban = s.round + 3; return 'break'; }
+      if (def === 'fence') return 'blocked';
+      return true;
+    }
+    if (atk === 'gun') return def === 'fence' ? 'blocked' : true;
+    return false;
+  }
+  let pr = outcome(pKey, aKey, 'a');
+  let ar = outcome(aKey, pKey, 'p');
+  let clashWinner = null;
+  if (ATTACKS.includes(pKey) && ATTACKS.includes(aKey) && pKey !== aKey) {
+    clashWinner = MOVES[pKey].cost > MOVES[aKey].cost ? 'p' : 'a';
+    if (clashWinner === 'p') { pr = true; ar = false; } else { pr = false; ar = true; }
+  }
+  const pKill = pr === true || (pKey === 'chop' && aKey === 'steal');
+  const aKill = ar === true || (aKey === 'chop' && pKey === 'steal');
+  if (pKill && aKill) { s.over = true; s.winner = 'draw'; }
+  else if (pKill) { s.over = true; s.winner = 'p'; }
+  else if (aKill) { s.over = true; s.winner = 'a'; }
+  if (!s.over) s.round++;
+  return { next: s, over: s.over, winner: s.winner };
+}
+
+// ===== AI 推演核心（预测你的习惯 + 深度搜索） =====
+const aiOtherSeat = s => (s === 'p' ? 'a' : 'p');
 const aiOther = s => (s === 'p' ? 'a' : 'p');
 function aiLegal(state, seat) {
   const u = state[seat];
-    return ORDER.filter(k => { const m = MOVES[k]; if (m.cost > 0 && u.qi < m.cost) return false; if (k === 'smallShield' && state.round <= u.ban) return false; if ((k === 'smallShield' || k === 'fence') && state.round <= (u.defBan || 0)) return false; return true; });
+  return ORDER.filter(k => { const m = MOVES[k]; if (m.cost > 0 && u.qi < m.cost) return false; if (k === 'smallShield' && state.round <= u.ban) return false; if ((k === 'smallShield' || k === 'fence') && state.round <= (u.defBan || 0)) return false; return true; });
 }
-function aiSimulateRound(state, pKey, aKey) {
-  const res = resolveRound(state, pKey, aKey);
-  return { next: res.next, over: res.over, winner: res.winner };
-}
-function chooseAI() {
-  const diff = $('diff').value;
-  const cfg = AI_CFG[diff] || AI_CFG.normal;
-  const my = aiLegal(S, 'a');
-  if (!my.length) return 'charge';
-  if (cfg.random) return my[Math.floor(Math.random() * my.length)];
-  return aiChooseRaw(S, 'a', S.hist, S.aiHist, diff);
-}
+function aiSimulateRound(state, pKey, aKey) { return simulateRound(state, pKey, aKey); }
+
 function aiEvalState(st, me) {
   if (st.over) return st.winner === me ? 1 : (st.winner === 'draw' ? 0 : -1);
   const op = aiOther(me);
@@ -184,7 +418,32 @@ function aiEvalState(st, me) {
   return v;
 }
 
-function aiOppDist(st, opSeat, histOpp, histSelf, model, rng) {
+// 搓区专用：威胁感知。我 3 气 → 对手怕枪堆栅栏；我 2 气 → 怕大波碎盾出小盾。
+function aiThreatWeights(st, me, op, legal) {
+  const w = {}; for (const k of ORDER) w[k] = 0;
+  const myQ = st[me].qi, opQ = st[op].qi;
+  const has = k => legal.includes(k);
+  if (myQ >= 3 && has('gun')) {
+    if (has('fence')) w.fence += 0.30;
+    if (has('smallShield')) w.smallShield += 0.08;
+    if (has('steal')) w.steal += 0.04;
+    if (has('charge')) w.charge += 0.03;
+  } else if (myQ === 2 && has('bigWave')) {
+    if (has('fence')) w.fence += 0.14;
+    if (has('smallShield')) w.smallShield += 0.20;
+    if (has('smallWave')) w.smallWave += 0.05;
+    if (has('charge')) w.charge += 0.04;
+  } else if (myQ === 1 && has('smallWave')) {
+    w.smallWave += 0.06;
+  }
+  if (opQ === 0) { w.charge += 0.16; w.steal += 0.06; if (has('smallShield')) w.smallShield += 0.05; }
+  if (opQ === 1) { w.charge += 0.10; if (has('bigWave')) w.bigWave += 0.05; }
+  if (opQ === 2) { w.charge += 0.08; if (has('bigWave')) w.bigWave += 0.06; if (has('fence')) w.fence += 0.05; }
+  if (opQ >= 3) { if (has('gun')) w.gun += 0.08; if (has('fence')) w.fence += 0.04; }
+  return w;
+}
+
+function aiOppDist(st, opSeat, histOpp, histSelf, model, rng, schemes) {
   const lg = aiLegal(st, opSeat);
   const d = {}; for (const k of ORDER) d[k] = 0;
   if (!lg.length) return d;
@@ -216,6 +475,10 @@ function aiOppDist(st, opSeat, histOpp, histSelf, model, rng) {
       if (opQ >= 2) { q.bigWave += 0.08; }
       if (opQ >= 3) { q.gun += 0.10; }
       if (opQ === 0) { q.smallShield += 0.04; }
+      if (schemes) {
+        const tw = aiThreatWeights(st, aiOther(opSeat), opSeat, lg);
+        for (const k of lg) q[k] += tw[k];
+      }
       let qs = 0; for (const k of lg) qs += q[k];
       if (qs > 0) for (const k of lg) d[k] += model * (q[k] / qs);
     }
@@ -225,20 +488,32 @@ function aiOppDist(st, opSeat, histOpp, histSelf, model, rng) {
   return d;
 }
 
+// 对手候选剪枝：只保留概率最高的几个，显著降低搜索开销。
+function aiPruneOpp(q, th, k) {
+  const arr = th.slice().sort((a, b) => (q[b] || 0) - (q[a] || 0)).slice(0, k);
+  if (!arr.length) return { moves: th, q };
+  let s = 0; for (const m of arr) s += q[m] || 0;
+  const nq = {};
+  for (const m of arr) nq[m] = s > 0 ? (q[m] || 0) / s : 1 / arr.length;
+  return { moves: arr, q: nq };
+}
+
 function aiBestValue(st, me, depth, cfg, histOpp, histSelf) {
   if (st.over || depth <= 0) return aiEvalState(st, me);
   const op = aiOther(me);
   const my = aiLegal(st, me), th = aiLegal(st, op);
   if (!my.length || !th.length) return aiEvalState(st, me);
-  const q = aiOppDist(st, op, histOpp, histSelf, cfg.modelForSearch, null);
+  let q = aiOppDist(st, op, histOpp, histSelf, cfg.modelForSearch, null, cfg.schemes);
+  let oppMoves = th;
+  if (cfg.schemes) { const pr = aiPruneOpp(q, th, cfg.beamOpp || 4); oppMoves = pr.moves; q = pr.q; }
   let best = -Infinity;
   // 搜索内用资源自适应：me 出招对对手分布求期望
   for (const am of my) {
     let ev = 0;
-    for (const om of th) {
+    for (const om of oppMoves) {
       if (q[om] <= 0) continue;
       const res = me === 'p' ? aiSimulateRound(st, am, om) : aiSimulateRound(st, om, am);
-      const v = res.over ? aiEvalState(res.next, me) : aiBestValue(res.next, me, depth - 1, cfg, histOpp.concat([]), histSelf.concat([]));
+      const v = res.over ? (cfg.schemes ? aiTerminalValue(res.next, me, depth) : aiEvalState(res.next, me)) : aiBestValue(res.next, me, depth - 1, cfg, histOpp.concat([]), histSelf.concat([]));
       ev += q[om] * v;
     }
     if (ev > best) best = ev;
@@ -246,10 +521,18 @@ function aiBestValue(st, me, depth, cfg, histOpp, histSelf) {
   return best;
 }
 
+// 终局评分加「越早赢越好 / 越早输越糟」的细小修正，避免所有必胜招并列
+function aiTerminalValue(st, me, depth) {
+  const v = aiEvalState(st, me);
+  if (v > 0) return v + depth * 0.006;
+  if (v < 0) return v - depth * 0.006;
+  return 0;
+}
+
 const AI_CFG = {
     easy: { random: true },
     normal: { model: 0.55, searchOppModel: 0.35, depth: 2, explore: 0.05 },
-    hard: { model: 0.80, searchOppModel: 0.40, depth: 3, explore: 0.12 },
+    hard: { model: 0.86, searchOppModel: 0.50, depth: 3, explore: 0.06, schemes: true, temp: 0.05, beamOpp: 4 },
     master: { model: 0.88, searchOppModel: 0.45, depth: 3, explore: 0.10 },
 };
 
@@ -261,7 +544,7 @@ function aiChooseRaw(st, seat, histOpp, histSelf, diff = 'hard', rng = Math.rand
   const op = aiOther(seat);
   const oppLegal = aiLegal(st, op);
   const effModel = cfg.model * Math.min(1, histOpp.length / 5);
-  const q = aiOppDist(st, op, histOpp, histSelf, effModel, rng);
+  const q = aiOppDist(st, op, histOpp, histSelf, effModel, rng, cfg.schemes);
   // 资源自适应混合：对手资源高时更重视防守；自身资源高时更重视进攻
   const myQ = st[seat].qi, opQ = st[op].qi;
   const scored = [];
@@ -271,34 +554,79 @@ function aiChooseRaw(st, seat, histOpp, histSelf, diff = 'hard', rng = Math.rand
       if (q[om] <= 0) continue;
       const res = seat === 'p' ? aiSimulateRound(st, am, om) : aiSimulateRound(st, om, am);
       let v;
-      if (res.over) v = aiEvalState(res.next, seat);
+      if (res.over) v = cfg.schemes ? aiTerminalValue(res.next, seat, cfg.depth + 1) : aiEvalState(res.next, seat);
       else {
         let innerCfg = { ...cfg, modelForSearch: cfg.searchOppModel };
         v = aiBestValue(res.next, seat, cfg.depth - 1, innerCfg, histOpp.concat([om]), histSelf.concat([am]));
       }
       ev += q[om] * v;
     }
-    // 资源自适应偏好：有枪优先枪（若能赢）；对手3气时稍偏好栅栏；无气时偏好攒/偷
-    if (am === 'gun' && myQ >= 3) ev += 0.012;
-    if (am === 'bigWave' && myQ >= 2) ev += 0.005;
-    if (am === 'fence' && opQ >= 2) ev += 0.010;
-    if (am === 'smallShield' && opQ >= 1 && !(st[seat].ban >= st.round)) ev += 0.004;
-    if (am === 'charge' && myQ < 1) ev += 0.006;
-    if (am === 'steal' && opQ === 0) ev -= 0.01;
+    if (cfg.schemes) {
+      // 搓区专属招数（其余难度维持原有简单启发式）
+      // 3 气逼栅栏：我方 3 气时用枪施压；若对手并不常防，则继续攒气骗他出栅栏
+      const fenceFear = q.fence || 0;
+      if (am === 'gun' && myQ >= 3) ev += 0.006 + fenceFear * 0.05;
+      // 大波碎盾：对手爱小盾时，大波把盾打碎+禁 3 回合，比直接攻击更值
+      if (am === 'bigWave' && myQ >= 2) ev += 0.004 + (q.smallShield || 0) * 0.06;
+      // 3 气逼栅栏：对手在防（总出栅栏）→ 攒气憋他，逼他每回合规 1 气直到没气可防
+      if (am === 'charge' && fenceFear >= 0.25) ev += 0.012;
+      // 骗招：对手不防也顺带攒一口气垫高下一回合的重招
+      if (am === 'charge' && myQ >= 2 && myQ < CAP) ev += 0.004;
+      // 偷只对攒气生效：对手攒气概率高时才偷
+      if (am === 'steal') ev += (q.charge || 0) * 0.08 - 0.012;
+      // 反偷：对手爱偷就出剁（剁只花 0 气，杀偷不亏）
+      if (am === 'chop') ev += (q.steal || 0) * 0.10 - 0.004;
+      // 对手有枪/大波时才值得栅栏和小盾
+      if (am === 'fence') ev += ((q.gun || 0) + (q.bigWave || 0) + (q.smallWave || 0)) * 0.045 - 0.006;
+      if (am === 'smallShield' && !(st[seat].ban >= st.round)) ev += (q.smallWave || 0) * 0.06 - 0.004;
+      // 对波陷阱：对手爱出大牌时同费对撞，双方气清零，拖慢对手到 3 气
+      if (ATTACKS.includes(am)) ev += (q[am] || 0) * 0.02;
+      // 惩罚重复：上一回合刚出过的招降权，避免被摸清套路
+      if (histSelf.length && histSelf[histSelf.length - 1] === am) ev -= 0.02;
+    } else {
+      // 资源自适应偏好：有枪优先枪（若能赢）；对手3气时稍偏好栅栏；无气时偏好攒/偷
+      if (am === 'gun' && myQ >= 3) ev += 0.012;
+      if (am === 'bigWave' && myQ >= 2) ev += 0.005;
+      if (am === 'fence' && opQ >= 2) ev += 0.010;
+      if (am === 'smallShield' && opQ >= 1 && !(st[seat].ban >= st.round)) ev += 0.004;
+      if (am === 'charge' && myQ < 1) ev += 0.006;
+      if (am === 'steal' && opQ === 0) ev -= 0.01;
+    }
     scored.push({ k: am, ev });
   }
   scored.sort((x, y) => y.ev - x.ev);
+  if (cfg.schemes) {
+    // 混合策略：按温度对相近期望的候选加权抽样，对手猜不到下一招
+    const best = scored[0].ev;
+    const weights = scored.map(s => Math.exp((s.ev - best) / (cfg.temp || 0.05)));
+    let tot = weights.reduce((a, b) => a + b, 0);
+    let roll = rng() * tot;
+    for (let i = 0; i < scored.length; i++) { roll -= weights[i]; if (roll <= 0) return scored[i].k; }
+    return scored[0].k;
+  }
   if (rng() < cfg.explore) return scored[Math.floor(rng() * Math.min(scored.length, 3))].k;
   return scored[0].k;
 }
 
+function chooseAI() {
+  const diff = $('diff').value;
+  const seat = 'a';
+  const cfg = AI_CFG[diff] || AI_CFG.normal;
+  const my = aiLegal(S, seat);
+  if (!my.length) return 'charge';
+  if (cfg.random) return my[Math.floor(Math.random() * my.length)];
+  return aiChooseRaw(S, seat, S.hist, S.aiHist, diff);
+}
 
 // ===== 战报翻译：seat 是「你」的座位，oppName 是对手称呼 =====
 function describeRound(moves, events, seat, oppName) {
   const opp = oppName || '对手';
   const other = seat === 'p' ? 'a' : 'p';
   const lines = [];
-  if (moves) lines.push('你：<b>' + MOVES[moves[seat]].name + '</b>　' + opp + '：<b>' + MOVES[moves[other]].name + '</b>');
+  const moveName = k => (k && MOVES[k] ? MOVES[k].name : '未出招');
+  if (moves && (moves[seat] || moves[other])) {
+    lines.push('你：<b>' + moveName(moves[seat]) + '</b>　' + opp + '：<b>' + moveName(moves[other]) + '</b>');
+  }
   for (const e of events || []) {
     const me = e.by === seat || e.seat === seat || e.loser === seat;
     const targetMe = e.target === seat;
@@ -312,8 +640,8 @@ function describeRound(moves, events, seat, oppName) {
     else if (e.type === 'shieldBreak') lines.push('<span class="sp">' + (e.by === seat ? '你的大波击碎了' + (targetMe ? '你的' : opp + '的') : opp + '的大波击碎了' + (targetMe ? '你的' : '对手的')) + '小盾，3 回合内禁小盾（未击败对方）！</span>');
     else if (e.type === 'chopKill') lines.push(e.by === seat ? '<span class="win">你一刀剁了偷气的' + opp + '！</span>' : '<span class="lose">' + opp + '一刀剁了偷气的你！</span>');
     else if (e.type === 'steal') lines.push(e.by === seat
-      ? (e.gained ? '你偷气成功，+' + e.gained + ' 气。' : '对方无气，你偷到 0 气。')
-      : (e.gained ? opp + '偷气成功，+' + e.gained + ' 气。' : '你无气，' + opp + '偷到 0 气。'));
+      ? (e.gained ? '对方攒气，你偷到 +' + e.gained + ' 气。' : '对方未攒气，你偷到 0 气。')
+      : (e.gained ? '你攒气，' + opp + '偷到 +' + e.gained + ' 气。' : '你未攒气，' + opp + '偷到 0 气。'));
     else if (e.type === 'charge') lines.push(e.by === seat ? '你攒气 +1。' : opp + '攒气 +1。');
     else if (e.type === 'chargeBlocked') lines.push(e.by === seat ? '你攒气被偷，本回合加 0 气。' : opp + '攒气被偷，本回合加 0 气。');
     else if (e.type === 'timeout') {
@@ -327,36 +655,15 @@ function describeRound(moves, events, seat, oppName) {
 
 function showBanner(text, cls, retry) {
   if (retry) {
-    $('banner').innerHTML = '<div class="banner ' + cls + '">' + text + ' <button type="button" id="again">再来一局</button></div>';
+    $('banner').innerHTML = '<div class="banner ' + cls + '">' + text + ' <button type="button" id="again">再来一局</button></div><button type="button" class="banner-close" aria-label="关闭">×</button>';
+    const closeBtn = $('banner').querySelector('.banner-close');
+    if (closeBtn) closeBtn.onclick = () => { $('banner').innerHTML = ''; };
     $('again').onclick = () => (online.mode === 'online' ? wsSend({ t: 'again' }) : fresh());
   } else {
-    $('banner').innerHTML = '<div class="banner ' + cls + '">' + text + '</div>';
+    $('banner').innerHTML = '<div class="banner ' + cls + '">' + text + '</div><button type="button" class="banner-close" aria-label="关闭">×</button>';
+    const closeBtn = $('banner').querySelector('.banner-close');
+    if (closeBtn) closeBtn.onclick = () => { $('banner').innerHTML = ''; };
   }
-}
-
-function showEventPopup(title, detail, slogan, onClose) {
-  let mask = document.getElementById('event-pop');
-  if (!mask) {
-    mask = document.createElement('div');
-    mask.id = 'event-pop';
-    mask.className = 'event-mask';
-    document.body.appendChild(mask);
-  }
-  mask.innerHTML = '<div class="event-card" role="dialog" aria-modal="true" aria-label="特殊事件"><h2>' + title + '</h2><p>' + detail + '</p>' + (slogan ? '<div class="slogan">' + slogan + '</div>' : '') + '<div><button type="button" class="event-ok">知道了</button></div></div>';
-  mask.classList.add('open');
-  const ok = mask.querySelector('.event-ok');
-  if (ok) { ok.focus(); ok.onclick = () => { mask.classList.remove('open'); if (onClose) onClose(); }; }
-}
-
-function showEventQueue(list) {
-  if (!list || !list.length) return;
-  let i = 0;
-  const next = () => {
-    if (i >= list.length) return;
-    const p = list[i++];
-    showEventPopup(p.title, p.detail, p.slogan || '', next);
-  };
-  next();
 }
 
 function play(pKey) {
@@ -366,26 +673,31 @@ function play(pKey) {
   const aKey = chooseAI();
   const res = resolveRound(S, pKey, aKey);
   S.hist.push(pKey); S.aiHist.push(aKey);
-  const evRes = applyRoundEvents({ ...res.next, events: S.events }, { coreOver: res.over, coreWinner: res.winner, rand: Math.random });
-  const changedOutcome = evRes.events.some(e => e.type === 'luotian');
-  const lines = describeRound({ p: pKey, a: aKey }, changedOutcome ? res.events.filter(e => e.type !== 'win') : res.events, 'p', 'AI');
-  let luotianLose = false;
-  for (const e of evRes.events) {
-    if (e.type === 'luotian') {
-      luotianLose = e.loser === 'p';
-      lines.push('<span class="sp">不好，被罗田拍照了！本局' + (e.loser === 'p' ? '你' : 'AI') + '判负。</span>');
-    } else if (e.type === 'yang') lines.push('<span class="sp">临危之际，你用10元买了一碗火鸡面，获得 3 气！</span>');
-    else if (e.type === 'yangExpire') lines.push('<span class="sp">杨姐期限已到，你的气变为 -3。</span>');
-    else if (e.type === 'guohong') lines.push('<span class="sp">刘国洪缴获了你的杨姐！接下来 2 回合不能出防具。</span>');
-  }
-  S = { ...evRes.state, hist: S.hist, aiHist: S.aiHist };
+  const lines = describeRound({ p: pKey, a: aKey }, res.events, 'p', 'AI');
+  S = { ...res.next, hist: S.hist, aiHist: S.aiHist };
   addLog('', lines.join('<br>'), logRound);
   if (S.over) {
-    showBanner(S.winner === 'p' ? '不跟菜狗玩' : (S.winner === 'a' ? (luotianLose ? '再搓手打断' : '你没入门') : '平局 · 同归于尽'),
+    bumpAIStats(S.winner === 'p', S.winner === 'draw');
+    showBanner(S.winner === 'p' ? '不跟菜狗玩' : (S.winner === 'a' ? '你没入门' : '平局 · 同归于尽'),
       S.winner === 'p' ? 'win' : (S.winner === 'a' ? 'lose' : 'draw'), true);
   } else $('banner').innerHTML = '';
-  showEventQueue(evRes.popups);
   render();
+}
+
+function refreshAccount() {
+  if (!user.token) return;
+  api('/api/me').then(res => { if (res.ok && res.account) setSession(user.token, res.account); }).catch(() => {});
+}
+
+function bumpAIStats(won, draw) {
+  if (!user.account) return;
+  const before = user.account.title;
+  api('/api/stats/ai', { won, draw }).then(res => {
+    if (res.ok && res.account) {
+      setSession(user.token, res.account);
+      if (res.account.title !== before) showToast('解锁新称号：' + res.account.title);
+    }
+  }).catch(() => {});
 }
 
 // ===== 联机传输 =====
@@ -413,7 +725,7 @@ function ensureSocket() {
     ws.onopen = () => {
       clearTimeout(timer);
       online.reconnectDelay = 500;
-      if (online.token && online.code) wsSend({ t: 'resume', code: online.code, token: online.token });
+      if (online.token && online.code) wsSend({ t: 'resume', code: online.code, token: online.token, session: user.token });
       if (!settled) { settled = true; resolve(ws); }
     };
     ws.onmessage = e => { try { handleServer(JSON.parse(e.data)); } catch (err) { console.error(err); } };
@@ -438,7 +750,7 @@ function scheduleReconnect() {
     online.reconnectTimer = null;
     if (online.mode !== 'online' || !online.code || online.intentional) return;
     ensureSocket().then(() => {
-      if (online.token) wsSend({ t: 'resume', code: online.code, token: online.token });
+      if (online.token) wsSend({ t: 'resume', code: online.code, token: online.token, session: user.token });
       setNote(online.active ? '已重新连接。' : '连接已恢复。', 'ok');
     }).catch(() => scheduleReconnect());
   }, delay);
@@ -449,6 +761,8 @@ function applyRoom(msg) {
   online.code = msg.code; online.token = msg.token; online.seat = msg.seat;
   online.meName = msg.name || online.meName || '玩家';
   online.opponent = msg.opponent;
+  online.me = msg.me || null;
+  online.opponentConnected = !!msg.opponentConnected;
   online.phase = msg.phase || 'waiting';
   online.game = msg.game || online.game;
   online.pendingMe = !!msg.yourPending;
@@ -460,9 +774,6 @@ function applyRoom(msg) {
   online.againOpp = !!(msg.again && msg.again.opp);
   online.active = true;
   rememberSession();
-  $('p-name').textContent = online.meName;
-  $('a-name').textContent = msg.opponent ? msg.opponent.name : '等待对手';
-  $('ai-tag').textContent = msg.opponent ? '好友' : '空位';
   $('room-code').textContent = msg.code;
   if (online.phase === 'waiting') {
     online.startedForGame = false;
@@ -488,7 +799,7 @@ function applyRoom(msg) {
       }
       online.startedForGame = true;
     }
-    if (msg.opponent && !msg.opponent.connected) setNote('对手掉线，等待重连…（2 分钟内回来有效）', 'bad');
+    if (msg.opponent && !online.opponentConnected) setNote('对手掉线，等待重连…（2 分钟内回来有效）', 'bad');
     else if (online.paused) setNote('对手离开，计时已暂停…', 'bad');
     else if (!/房间已/.test($('net-note').textContent)) setNote('', '');
   }
@@ -505,14 +816,14 @@ function replayHistory() {
   for (let i = online.loggedCount; i < online.history.length; i++) {
     const h = online.history[i];
     online.round = h.round;
-    const lines = describeRound(h.moves, h.events, online.seat, online.opponent ? online.opponent.name : '对手');
+    const lines = describeRound(h.moves, h.events, online.seat, online.opponent ? (online.opponent.nickname || online.opponent.account) : '对手');
     addLog('', lines.join('<br>'));
   }
   if (online.history.length > online.loggedCount) online.loggedCount = online.history.length;
   const last = online.history[online.history.length - 1];
   if (online.phase === 'over' && last && last.over) {
     let text, cls;
-    const me = online.seat, opp = online.opponent ? online.opponent.name : '对手';
+    const me = online.seat, opp = online.opponent ? (online.opponent.nickname || online.opponent.account) : '对手';
     if (last.reason === 'timeout') {
       if (last.winner === 'draw') { text = '双方超时 · 平局'; cls = 'draw'; }
       else if (last.winner === me) { text = '对手超时，你赢了！'; cls = 'win'; }
@@ -544,6 +855,7 @@ function handleServer(msg) {
       online.pendingMe = false;
       online.msLeft = msg.msLeft;
       online.round = msg.state ? msg.state.round : online.round;
+      if (msg.over) refreshAccount();
       resetTimer(msg.over ? null : msg.msLeft);
       render();
       return;
@@ -576,7 +888,7 @@ function handleServer(msg) {
   }
 }
 
-function rememberSession() { try { localStorage.setItem('cuoshou_room', JSON.stringify({ code: online.code, token: online.token })); } catch (e) {} }
+function rememberSession() { if (!user.account || guest.active) return; try { localStorage.setItem('cuoshou_room', JSON.stringify({ code: online.code, token: online.token })); } catch (e) {} }
 function forgetSession() { try { localStorage.removeItem('cuoshou_room'); } catch (e) {} }
 
 // ===== 计时 =====
@@ -608,35 +920,39 @@ setInterval(updateTimerUI, 100);
 function renderOnlineChrome() {
   const inOnline = online.mode === 'online';
   document.body.classList.toggle('mode-online', inOnline);
-  $('tab-single').setAttribute('aria-selected', String(!inOnline));
-  $('tab-online').setAttribute('aria-selected', String(inOnline));
   $('online-panel').hidden = !inOnline;
   $('online-entry').hidden = online.active;
   $('online-room').hidden = !online.active;
-  if (inOnline && online.active && online.phase === 'over' && online.againMe && !online.againOpp && online.opponent && online.opponent.connected) {
+  if (inOnline && online.active && online.phase === 'over' && online.againMe && !online.againOpp && online.opponent && online.opponentConnected) {
     setNote('已请求再来一局，等待对方确认…', '');
   }
   if (!inOnline) {
-    $('a-name').textContent = 'AI';
-    $('p-name').textContent = '你';
-    $('ai-tag').textContent = DIFF_NAME[$('diff').value] || '普通';
     $('foot-text').textContent = '回合结算 · 双方同时出招';
+    $('bottom-info').hidden = false;
+    $('bottom-online').hidden = true;
+    $('bottom-room').hidden = true;
+    setDock('bottom-play');
     updateTimerUI();
     return;
   }
-  $('p-name').textContent = online.meName || '你';
-  $('a-name').textContent = online.opponent ? online.opponent.name : '等待对手';
-  $('ai-tag').textContent = online.opponent ? '好友' : '空位';
   let foot = '等待对手加入';
   if (online.active) {
     if (online.phase === 'waiting') foot = '等待对手加入';
     else if (online.phase === 'over') foot = '本局结束';
-    else if (online.paused || (online.opponent && !online.opponent.connected)) foot = '对手掉线 · 计时暂停';
+    else if (online.paused || (online.opponent && !online.opponentConnected)) foot = '对手掉线 · 计时暂停';
     else if (online.pendingMe) foot = '已出招 · 等对方选择';
     else foot = '10 秒内出招 · 同时揭晓';
   } else foot = '创建或加入房间开始联机';
   $('foot-text').textContent = foot;
+  $('bottom-info').hidden = true;
+  $('bottom-online').hidden = online.active;
+  $('bottom-room').hidden = !online.active;
+  setDock('bottom-online-tab');
   updateTimerUI();
+}
+
+function setDock(id) {
+  for (const b of document.querySelectorAll('.dock button')) b.setAttribute('aria-selected', String(b.id === id));
 }
 
 function sendMove(key) {
@@ -646,7 +962,7 @@ function sendMove(key) {
   if (!canUse(g, 'p', key)) return;
   if (!wsSend({ t: 'move', round: g.round, move: key })) {
     setNote('正在重新连接，请稍候再出招…', 'bad');
-    ensureSocket().then(() => { wsSend({ t: 'resume', code: online.code, token: online.token }); }).catch(() => {});
+    ensureSocket().then(() => { wsSend({ t: 'resume', code: online.code, token: online.token, session: user.token }); }).catch(() => {});
     return;
   }
   online.pendingMe = true;
@@ -656,6 +972,7 @@ function sendMove(key) {
 function resetRoom() {
   online.active = false; online.code = null; online.token = null; online.seat = null;
   online.game = null; online.phase = 'waiting'; online.pendingMe = false; online.opponent = null;
+  online.me = null; online.opponentConnected = false;
   online.history = []; online.loggedCount = 0; online.msLeft = null; online.paused = false;
   online.round = 0; online.againMe = false; online.againOpp = false; online.startedForGame = false;
   forgetSession(); resetTimer(null);
@@ -668,26 +985,26 @@ function resetRoom() {
 }
 
 async function createRoom() {
+  if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-sheet'); return; }
   online.intentional = false;
-  const nick = $('nick').value.trim();
-  online.meName = nick || '玩家';
+  online.meName = user.account ? user.account.nickname : guest.name;
   try { await ensureSocket(); } catch (e) { setNote('无法连接服务器，请稍后再试。', 'bad'); return; }
   if (online.token && online.code) { // 正在恢复或已在房间：先离开
     leaveRoom(); online.intentional = false;
     try { await ensureSocket(); } catch (e) { setNote('无法连接服务器，请稍后再试。', 'bad'); return; }
   }
   setNote('正在创建房间…', '');
-  wsSend({ t: 'create', name: online.meName });
+  wsSend({ t: 'create', name: online.meName, session: guest.active ? '' : user.token });
 }
 async function joinRoom() {
+  if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-sheet'); return; }
   const code = $('join-code').value.trim().toUpperCase();
   if (!/^[A-Z0-9]{4,6}$/.test(code)) { setNote('请输入 4 位房间码。', 'bad'); return; }
   online.intentional = false;
-  const nick = $('nick').value.trim();
-  online.meName = nick || '玩家';
+  online.meName = user.account ? user.account.nickname : guest.name;
   try { await ensureSocket(); } catch (e) { setNote('无法连接服务器，请稍后再试。', 'bad'); return; }
   setNote('正在加入房间…', '');
-  wsSend({ t: 'join', code, name: online.meName });
+  wsSend({ t: 'join', code, name: online.meName, session: guest.active ? '' : user.token });
 }
 function leaveRoom() {
   online.intentional = true;
@@ -708,7 +1025,7 @@ function switchMode(mode) {
       const q = new URLSearchParams(location.search).get('room');
       if (q) $('join-code').value = q.toUpperCase().slice(0, 6);
     } catch (e) {}
-    const raw = (() => { try { return localStorage.getItem('cuoshou_room'); } catch (e) { return null; } })();
+    const raw = (!guest.active && user.account) ? (() => { try { return localStorage.getItem('cuoshou_room'); } catch (e) { return null; } })() : null;
     if (raw) {
       try {
         const s = JSON.parse(raw);
@@ -716,7 +1033,7 @@ function switchMode(mode) {
           online.code = s.code; online.token = s.token; online.active = true; online.intentional = false;
           online.phase = 'waiting'; online.startedForGame = false;
           ensureSocket().then(() => {
-            wsSend({ t: 'resume', code: s.code, token: s.token });
+            wsSend({ t: 'resume', code: s.code, token: s.token, session: user.token });
           }).catch(() => { online.active = false; forgetSession(); setNote('恢复房间失败，请重新创建或加入。', 'bad'); renderOnlineChrome(); });
         }
       } catch (e) {}
@@ -733,8 +1050,12 @@ function switchMode(mode) {
   }
 }
 
-$('tab-single').onclick = () => switchMode('single');
-$('tab-online').onclick = () => switchMode('online');
+$('bottom-play').onclick = () => switchMode('single');
+$('bottom-online-tab').onclick = () => { if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-sheet'); return; } switchMode('online'); };
+$('bottom-info-tab').onclick = () => openSheet('info-sheet');
+$('bottom-info-tab-dock').onclick = () => openSheet('info-sheet');
+$('bottom-account-tab').onclick = () => { renderAccountPage(); openSheet('account-sheet'); };
+$('nav-info').onclick = () => openSheet('info-sheet');
 $('create-room').onclick = createRoom;
 $('join-room').onclick = joinRoom;
 $('join-code').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
@@ -750,8 +1071,10 @@ $('copy-link').onclick = async () => {
     setNote(ok ? '邀请链接已复制：' + link : '复制失败，请手动复制：' + link, ok ? 'ok' : 'bad');
   }
 };
+$('copy-link-bottom').onclick = () => $('copy-link').click();
+$('leave-room-bottom').onclick = leaveRoom;
 $('leave-room').onclick = leaveRoom;
-$('restart').onclick = () => { if (online.mode === 'online') { leaveRoom(); } else fresh(); };
+$('bottom-restart').onclick = () => { if (online.mode === 'online') { leaveRoom(); } else fresh(); };
 
 (function initFromQuery() {
   let q = null;

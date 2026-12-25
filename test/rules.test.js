@@ -18,20 +18,20 @@ test('攒气 vs 攒气：双方 +1，回合 +1', () => {
   assert.equal(r.over, false);
 });
 
-test('攒气被偷：攒气方 +0，偷方 +1', () => {
+test('偷攒气方：偷方 +2，攒气方照常 +1', () => {
   const r = resolveRound(st(), 'charge', 'steal');
-  assert.equal(r.next.p.qi, 0); assert.equal(r.next.a.qi, 1);
-  assert.ok(r.events.some(e => e.type === 'chargeBlocked' && e.by === 'p'));
-  assert.ok(r.events.some(e => e.type === 'steal' && e.by === 'a' && e.gained === 1));
+  assert.equal(r.next.p.qi, 1); assert.equal(r.next.a.qi, 2);
+  assert.ok(r.events.some(e => e.type === 'charge' && e.by === 'p'));
+  assert.ok(r.events.some(e => e.type === 'steal' && e.by === 'a' && e.gained === 2));
   const r2 = resolveRound(st(), 'steal', 'charge');
-  assert.equal(r2.next.p.qi, 1); assert.equal(r2.next.a.qi, 0);
+  assert.equal(r2.next.p.qi, 2); assert.equal(r2.next.a.qi, 1);
 });
 
-test('偷有空气的对手：对方 -1、自己 +1', () => {
+test('偷未攒气的对手：偷到 0 气，对方气不减少', () => {
   const r = resolveRound(st({ qi: 0 }, { qi: 2 }), 'steal', 'fence');
-  // a 用栅栏花 1 气剩 1，再被偷 1 气变 0；p 偷到 1 气
-  assert.equal(r.next.p.qi, 1); assert.equal(r.next.a.qi, 0);
-  assert.ok(r.events.some(e => e.type === 'steal' && e.by === 'p' && e.gained === 1));
+  // a 用栅栏花 1 气剩 1；偷只对攒气生效，所以 p 偷到 0 气
+  assert.equal(r.next.p.qi, 0); assert.equal(r.next.a.qi, 1);
+  assert.ok(r.events.some(e => e.type === 'steal' && e.by === 'p' && e.gained === 0));
 });
 
 test('偷无气对手：偷到 0 气', () => {
@@ -162,7 +162,7 @@ test('负气：可扣到 -3，攒气/偷气逐步回到 0，且不能使用需�
   const r3 = resolveRound(st({ qi: -1 }, { qi: 0 }), 'charge', 'charge');
   assert.equal(r3.next.p.qi, 0);
   const r4 = resolveRound(st({ qi: -3 }, { qi: 2 }), 'steal', 'charge');
-  assert.equal(r4.next.p.qi, -2);
+  assert.equal(r4.next.p.qi, -1);
   // 不能靠扣费把负气变成 0
   assert.equal(canUse(st({ qi: -1 }), 'p', 'smallWave'), false);
 });

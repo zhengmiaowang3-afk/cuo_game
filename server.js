@@ -8,6 +8,8 @@ import { MOVES, canUse, newGame, resolveRound } from './public/rules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'users.json');
 const PORT = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : 3000;
 const ROUND_MS = Number(process.env.ROUND_MS) || 10000;
 const RECONNECT_MS = Number(process.env.RECONNECT_MS) || 120000;
@@ -18,19 +20,310 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
 };
+const MAX_AVATAR_BYTES = 512 * 1024;
+const AVATAR_MIME = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' };
+const extToMime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+
+// ===== 账号存储（账户名唯一、姓名唯一；密码加盐哈希） =====
+// 有 DATABASE_URL 时持久化到 Neon/Postgres，否则回退到本地 data/users.json
+const DATABASE_URL = process.env.DATABASE_URL || '';
+const USE_DB = DATABASE_URL.length > 0;
+let pool = null;
+let accounts = [];
+let saveChain = Promise.resolve();
+const SCHEMA_SQL = [
+  "CREATE TABLE IF NOT EXISTS cuoshou_accounts (uid TEXT PRIMARY KEY, account TEXT NOT NULL, account_lc TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, pwd TEXT NOT NULL, nickname TEXT NOT NULL, class_name TEXT NOT NULL, real_name TEXT NOT NULL, avatar_mime TEXT NOT NULL DEFAULT '', avatar_data BYTEA, ai_played INT NOT NULL DEFAULT 0, ai_wins INT NOT NULL DEFAULT 0, online_played INT NOT NULL DEFAULT 0, online_wins INT NOT NULL DEFAULT 0, tokens JSONB NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+  'DROP INDEX IF EXISTS cuoshou_accounts_name_idx',
+  "CREATE UNIQUE INDEX IF NOT EXISTS cuoshou_accounts_name_idx ON cuoshou_accounts (class_name, real_name) WHERE class_name <> '' AND real_name <> ''",
+];
+function rowToAccount(r) {
+  const av = r.avatar_data && r.avatar_data.length ? r.avatar_data : null;
+  return {
+    uid: r.uid, account: r.account, salt: r.salt, pwd: r.pwd,
+    nickname: r.nickname, className: r.class_name, realName: r.real_name,
+    avatarMime: r.avatar_mime || '', avatarData: av,
+    avatar: av ? '/avatars/' + r.uid + (AVATAR_MIME[r.avatar_mime] || '.png') : '',
+    stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0 },
+    tokens: Array.isArray(r.tokens) ? r.tokens : [],
+  };
+}
+async function initStorage() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (USE_DB) {
+    const pg = await import('pg');
+    const Pool = pg.Pool || pg.default.Pool;
+    pool = new Pool({ connectionString: DATABASE_URL, connectionTimeoutMillis: 8000, ssl: /sslmode=disable/.test(DATABASE_URL) ? false : { rejectUnauthorized: false } });
+    try {
+      for (const stmt of SCHEMA_SQL) await pool.query(stmt);
+      const res = await pool.query('SELECT * FROM cuoshou_accounts');
+      accounts = res.rows.map(rowToAccount);
+    } catch (e) {
+      console.error('database init failed, falling back to local file store:', e.message);
+      pool = null;
+    }
+  }
+  if (!pool) {
+    try { accounts = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); if (!Array.isArray(accounts)) accounts = []; } catch { accounts = []; }
+  }
+}
+await initStorage();
+async function persistAccounts() {
+  if (!pool) {
+    const tmp = DATA_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(accounts));
+    fs.renameSync(tmp, DATA_FILE);
+    return;
+  }
+  for (const a of accounts) {
+    await pool.query(
+      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ' +
+      'ON CONFLICT (uid) DO UPDATE SET account=$2, account_lc=$3, salt=$4, pwd=$5, nickname=$6, class_name=$7, real_name=$8, ' +
+      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15',
+      [a.uid, a.account, a.account.toLowerCase(), a.salt, a.pwd, a.nickname, a.className, a.realName,
+       a.avatarMime || '', a.avatarData || null,
+       a.stats.aiPlayed, a.stats.aiWins, a.stats.onlinePlayed, a.stats.onlineWins,
+       JSON.stringify(a.tokens || [])],
+    );
+  }
+}
+function saveAccounts() {
+  saveChain = saveChain.then(persistAccounts).catch(e => { console.error('save accounts failed:', e.message); });
+  return saveChain;
+}
+function hashPwd(pwd, salt) { return crypto.scryptSync(pwd, salt, 32).toString('hex'); }
+function cleanText(v, max) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max);
+}
+function saveAvatar(uid, mime, b64) {
+  const parsed = parseAvatar(mime, b64);
+  if (!parsed) return null;
+  const avDir = path.join(DATA_DIR, 'avatars');
+  fs.mkdirSync(avDir, { recursive: true });
+  const file = uid + parsed.ext;
+  for (const e of Object.values(AVATAR_MIME)) {
+    if (e !== parsed.ext) { try { fs.unlinkSync(path.join(avDir, uid + e)); } catch {} }
+  }
+  fs.writeFileSync(path.join(avDir, file), parsed.buf);
+  return '/avatars/' + file;
+}
+function parseAvatar(mime, b64) {
+  const ext = AVATAR_MIME[mime];
+  if (!ext) return null;
+  if (typeof b64 !== 'string' || b64.length > Math.ceil(MAX_AVATAR_BYTES / 3) * 4 + 8) return null;
+  const comma = b64.indexOf(',');
+  const data = comma >= 0 ? b64.slice(comma + 1) : b64;
+  let buf;
+  try { buf = Buffer.from(data, 'base64'); } catch { return null; }
+  if (!buf.length || buf.length > MAX_AVATAR_BYTES) return null;
+  const sig = { 'image/png': '89504e47', 'image/jpeg': 'ffd8ff', 'image/gif': '474946', 'image/webp': '524946' }[mime];
+  if (buf.subarray(0, 4).toString('hex').slice(0, sig.length) !== sig) return null;
+  return { buf, ext, mime };
+}
+function applyAvatar(account, mime, b64) {
+  const parsed = parseAvatar(mime, b64);
+  if (!parsed) return false;
+  if (pool) {
+    account.avatarMime = parsed.mime;
+    account.avatarData = parsed.buf;
+    account.avatar = '/avatars/' + account.uid + parsed.ext;
+  } else {
+    const file = saveAvatar(account.uid, mime, b64);
+    if (!file) return false;
+    account.avatar = file;
+    account.avatarMime = parsed.mime;
+  }
+  return true;
+}
+function publicAccount(a) {
+  if (!a) return null;
+  return {
+    uid: a.uid, account: a.account, nickname: a.nickname,
+    email: a.account,
+    className: a.className, realName: a.realName,
+    avatar: a.avatar || '', title: titleOf(a),
+    stats: { aiPlayed: a.stats.aiPlayed, aiWins: a.stats.aiWins, onlinePlayed: a.stats.onlinePlayed, onlineWins: a.stats.onlineWins },
+  };
+}
+const TITLES = [
+  { name: '菜狗', check: () => true },
+  { name: '搓人', check: s => s.aiPlayed >= 1 },
+  { name: '搓王', check: s => s.aiWins >= 10 },
+  { name: '搓圣', check: s => s.aiWins >= 20 && s.onlinePlayed >= 10 },
+  { name: '搓帝', check: s => s.aiWins >= 50 && s.onlineWins >= 3 },
+  { name: '搓仙', check: s => s.aiWins >= 70 && s.onlineWins >= 10 },
+  { name: '搓尊', check: s => s.aiWins >= 100 && s.onlineWins >= 20 },
+  { name: '搓祖', check: s => s.aiWins >= 150 && s.onlineWins >= 30 },
+  { name: '搓宗', check: s => s.aiWins >= 200 && s.onlineWins >= 50 },
+];
+function titleOf(a) { let t = '菜狗'; for (const x of TITLES) if (x.check(a.stats)) t = x.name; return t; }
+function findAccount(account) { return accounts.find(a => a.account.toLowerCase() === String(account || '').trim().toLowerCase()); }
+function findByName(className, realName) {
+  if (!className || !realName) return null;
+  return accounts.find(a => a.className === className && a.realName === realName);
+}
+function newUid() {
+  for (;;) { const id = crypto.randomBytes(8).toString('hex'); if (!accounts.some(a => a.uid === id)) return id; }
+}
+function validateAccountInput(msg, current) {
+  const email = cleanText(msg.email || msg.account, 60).toLowerCase();
+  const password = typeof msg.password === 'string' ? msg.password.trim() : '';
+  const nickname = cleanText(msg.nickname, 12) || email.split('@')[0].slice(0, 12) || '玩家';
+  const className = cleanText(msg.className, 20);
+  const realName = cleanText(msg.realName, 12);
+  if (!current) {
+    if (!email) return { error: '请填写邮箱。' };
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: '请填写正确的邮箱地址。' };
+    if (email.length > 60) return { error: '邮箱地址太长了。' };
+  }
+  if (className && !realName) return { error: '班级和姓名要么都填，要么都不填。' };
+  if (realName && !className) return { error: '班级和姓名要么都填，要么都不填。' };
+  if (current ? (password && password.length < 4) : password.length < 4) return { error: '密码至少 4 个字符。' };
+  const sameAccount = findAccount(email);
+  if (sameAccount && (!current || sameAccount.uid !== current.uid)) return { error: '该邮箱已被注册。' };
+  const sameName = findByName(className, realName);
+  if (sameName && (!current || sameName.uid !== current.uid)) return { error: '该班级姓名已注册，一个姓名只能注册一次。' };
+  return { account: email, email, password, nickname, className, realName };
+}
+
+function httpJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(body);
+}
+function readBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > maxBytes) { reject(new Error('too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+async function handleApi(req, res, url) {
+  if (!url.pathname.startsWith('/api/')) return false;
+  const p = url.pathname;
+  try {
+    if (p === '/api/register' && req.method === 'POST') {
+      const msg = JSON.parse(await readBody(req, 8192));
+      const v = validateAccountInput(msg, null);
+      if (v.error) { httpJson(res, 400, { ok: false, error: v.error }); return true; }
+      const uid = newUid(), salt = crypto.randomBytes(16).toString('hex');
+      const a = {
+        uid, account: v.account, salt, pwd: hashPwd(v.password, salt),
+        nickname: v.nickname, className: v.className, realName: v.realName,
+        avatar: '', avatarMime: '', avatarData: null,
+        stats: { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 }, tokens: [],
+      };
+      if (msg.avatar) applyAvatar(a, msg.avatarMime, msg.avatar);
+      accounts.push(a); await saveAccounts();
+      const token = crypto.randomBytes(24).toString('base64url');
+      a.tokens = [token];
+      await saveAccounts();
+      httpJson(res, 200, { ok: true, token, account: publicAccount(a) });
+      return true;
+    }
+    if (p === '/api/login' && req.method === 'POST') {
+      const msg = JSON.parse(await readBody(req, 8192));
+      const a = findAccount(msg.email || msg.account);
+      if (!a || hashPwd(String(msg.password || ''), a.salt) !== a.pwd) {
+        httpJson(res, 401, { ok: false, error: '账户或密码错误。' }); return true;
+      }
+      const token = crypto.randomBytes(24).toString('base64url');
+      a.tokens = (a.tokens || []).slice(-7).concat(token);
+      await saveAccounts();
+      httpJson(res, 200, { ok: true, token, account: publicAccount(a) });
+      return true;
+    }
+    const auth = req.headers.authorization || '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const me = bearer ? accounts.find(a => (a.tokens || []).includes(bearer)) : null;
+    if (p === '/api/me' && req.method === 'GET') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/account' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 1024 * 1024));
+      const v = validateAccountInput({ ...msg, account: me.account }, me);
+      if (v.error) { httpJson(res, 400, { ok: false, error: v.error }); return true; }
+      if (v.password) { me.salt = crypto.randomBytes(16).toString('hex'); me.pwd = hashPwd(v.password, me.salt); }
+      me.nickname = v.nickname; me.className = v.className; me.realName = v.realName;
+      if (msg.clearAvatar) { me.avatar = ''; me.avatarMime = ''; me.avatarData = null; }
+      if (msg.avatar) {
+        const okAv = applyAvatar(me, msg.avatarMime, msg.avatar);
+        if (!okAv) { httpJson(res, 400, { ok: false, error: '头像格式或大小不支持（PNG/JPG/WebP/GIF，≤512KB）。' }); return true; }
+      }
+      await saveAccounts();
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/avatar' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 1024 * 1024));
+      if (msg.clear) { me.avatar = ''; me.avatarMime = ''; me.avatarData = null; await saveAccounts(); httpJson(res, 200, { ok: true, account: publicAccount(me) }); return true; }
+      if (!applyAvatar(me, msg.avatarMime, msg.avatar)) { httpJson(res, 400, { ok: false, error: '头像格式或大小不支持（PNG/JPG/WebP/GIF，≤512KB）。' }); return true; }
+      await saveAccounts();
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/stats/ai' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 4096));
+      me.stats.aiPlayed++;
+      if (msg.won) me.stats.aiWins++;
+      await saveAccounts();
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    httpJson(res, 404, { ok: false, error: 'Not Found' });
+  } catch (e) {
+    httpJson(res, 400, { ok: false, error: '请求无效或文件过大。' });
+  }
+  return true;
+}
 
 const server = http.createServer((req, res) => {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !req.url.startsWith('/api/')) {
     res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('Method Not Allowed');
     return;
   }
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400); res.end('Bad Request'); return; }
+  if (url.pathname.startsWith('/api/')) {
+    handleApi(req, res, url).catch(() => { try { httpJson(res, 400, { ok: false, error: '请求无效或文件过大。' }); } catch {} });
+    return;
+  }
   if (url.pathname === '/healthz') {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(req.method === 'HEAD' ? undefined : 'ok');
+    return;
+  }
+  if (url.pathname.startsWith('/avatars/')) {
+    const file = path.basename(url.pathname);
+    if (!/^[a-f0-9]{16}\.(png|jpg|webp|gif)$/.test(file)) { res.writeHead(404); res.end('Not Found'); return; }
+    const uid = file.slice(0, 16), ext = '.' + file.slice(17);
+    if (pool) {
+      const acc = accounts.find(a => a.uid === uid && a.avatarData && AVATAR_MIME[a.avatarMime] === ext);
+      if (!acc) { res.writeHead(404); res.end('Not Found'); return; }
+      res.writeHead(200, { 'content-type': acc.avatarMime, 'cache-control': 'public, max-age=3600' });
+      res.end(req.method === 'HEAD' ? undefined : acc.avatarData);
+      return;
+    }
+    const fp = path.join(avatarDir, file);
+    fs.readFile(fp, (err, data) => {
+      if (err) { res.writeHead(404); res.end('Not Found'); return; }
+      res.writeHead(200, { 'content-type': MIME[path.extname(file)], 'cache-control': 'public, max-age=3600' });
+      res.end(req.method === 'HEAD' ? undefined : data);
+    });
     return;
   }
   let pathname;
@@ -56,6 +349,9 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// 头像目录（仅图片）
+const avatarDir = path.join(DATA_DIR, 'avatars');
+
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 const rooms = new Map();
 
@@ -74,6 +370,16 @@ function cleanName(name, fallback = '玩家') {
   const s = name.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 12);
   return s || fallback;
 }
+function sessionAccount(msg) {
+  if (typeof msg.session !== 'string' || !msg.session) return null;
+  return accounts.find(a => (a.tokens || []).includes(msg.session)) || null;
+}
+function seatProfile(seat) {
+  return {
+    name: seat.nickname, nickname: seat.nickname, account: seat.account, className: seat.className,
+    realName: seat.realName, avatar: seat.avatar || '', title: seat.title || '菜狗', uid: seat.uid || '',
+  };
+}
 const touch = room => { room.lastActivity = Date.now(); };
 const other = key => (key === 'p' ? 'a' : 'p');
 const bothConnected = room => !!(room.seats.p?.ws && room.seats.a?.ws);
@@ -88,8 +394,10 @@ function send(ws, obj) {
 function view(room, key) {
   const opp = room.seats[other(key)];
   return {
-    t: 'room', code: room.code, seat: key, token: room.seats[key].token, name: room.seats[key].name,
-    opponent: opp ? { name: opp.name, connected: !!opp.ws } : null,
+    t: 'room', code: room.code, seat: key, token: room.seats[key].token, name: room.seats[key].nickname,
+    me: seatProfile(room.seats[key]),
+    opponent: opp ? { ...seatProfile(opp), connected: !!opp.ws } : null,
+    opponentConnected: opp ? !!opp.ws : false,
     game: room.game, phase: room.phase,
     yourPending: !!room.pending[key], oppPending: !!room.pending[other(key)],
     again: { you: !!room.again[key], opp: !!room.again[other(key)] },
@@ -152,7 +460,15 @@ function resetToWaiting(room) {
   stopRoundTimer(room);
   touch(room);
 }
-
+function bumpStats(room, winner) {
+  for (const key of ['p', 'a']) {
+    const seat = room.seats[key], a = seat && seat.accountRef;
+    if (!a) continue;
+    a.stats.onlinePlayed++;
+    if (winner === key) a.stats.onlineWins++;
+  }
+  saveAccounts();
+}
 function applyMoves(room) {
   const p = room.pending.p, a = room.pending.a;
   if (!p || !a) return;
@@ -169,6 +485,7 @@ function applyMoves(room) {
   if (res.over) {
     room.phase = 'over';
     room.again = { p: false, a: false };
+    bumpStats(room, res.winner);
   } else {
     room.phase = 'playing';
     room.remaining = ROUND_MS;
@@ -202,6 +519,7 @@ function onRoundTimeout(room) {
   };
   pushHistory(room, entry);
   stopRoundTimer(room);
+  bumpStats(room, winner);
   touch(room);
   broadcast(room, { t: 'roundResult', ...entry, msLeft: null });
   broadcastView(room);
@@ -237,6 +555,7 @@ function onDisconnectTimeout(room, key) {
       state: room.game, over: true, winner: oppKey, reason: 'disconnect',
     };
     pushHistory(room, entry);
+    bumpStats(room, oppKey);
     touch(room);
     broadcast(room, { t: 'roundResult', ...entry, msLeft: null });
     broadcastView(room);
@@ -251,7 +570,7 @@ function handleGone(ws, { immediate = false } = {}) {
   ws.meta = null;
   const { room, seat } = meta;
   const seatObj = room.seats[seat];
-  if (!seatObj || seatObj.ws !== ws) return; // replaced by a newer connection
+  if (!seatObj || seatObj.ws !== ws) return;
   seatObj.ws = null;
   touch(room);
   if (room.phase === 'waiting') { deleteRoom(room); return; }
@@ -270,6 +589,14 @@ function handleGone(ws, { immediate = false } = {}) {
   broadcastView(room);
 }
 
+function seatInfo(msg, fallback) {
+  const a = sessionAccount(msg);
+  return a ? {
+    nickname: a.nickname, account: a.account, className: a.className,
+    realName: a.realName, avatar: a.avatar || '', title: titleOf(a), accountRef: a, uid: a.uid,
+  } : { nickname: cleanName(msg.name, fallback), account: '', className: '', realName: '', avatar: '', title: '菜狗', uid: '' };
+}
+
 function handleCreate(ws, msg) {
   handleGone(ws, { immediate: true });
   const code = newCode();
@@ -279,7 +606,7 @@ function handleCreate(ws, msg) {
     phase: 'waiting', timer: null, deadline: null, remaining: null,
     disconnectTimers: { p: null, a: null }, lastActivity: Date.now(),
   };
-  room.seats.p = { token: newToken(), ws, name: cleanName(msg.name) };
+  room.seats.p = { token: newToken(), ws, ...seatInfo(msg, '玩家') };
   ws.meta = { room, seat: 'p' };
   rooms.set(code, room);
   send(ws, view(room, 'p'));
@@ -292,7 +619,8 @@ function handleJoin(ws, msg) {
   handleGone(ws, { immediate: true });
   const seatKey = !room.seats.p ? 'p' : (!room.seats.a ? 'a' : null);
   if (!seatKey) { send(ws, { t: 'error', code: 'ROOM_FULL', message: '房间已满（两位玩家已就位）。' }); return; }
-  room.seats[seatKey] = { token: newToken(), ws, name: cleanName(msg.name) };
+  const info = seatInfo(msg, '玩家');
+  room.seats[seatKey] = { token: newToken(), ws, ...info };
   ws.meta = { room, seat: seatKey };
   touch(room);
   if (room.seats.p && room.seats.a && room.phase === 'waiting') {
@@ -308,7 +636,7 @@ function handleJoin(ws, msg) {
     startRoundTimer(room);
   }
   broadcastView(room);
-  broadcast(room, { t: 'notice', message: cleanName(msg.name) + ' 加入了房间', except: seatKey });
+  broadcast(room, { t: 'notice', message: info.nickname + ' 加入了房间', except: seatKey });
 }
 
 function handleResume(ws, msg) {
@@ -326,7 +654,9 @@ function handleResume(ws, msg) {
     try { old.close(4000, 'replaced'); } catch {}
   }
   seat.ws = ws;
-  if (typeof msg.name === 'string' && msg.name.trim()) seat.name = cleanName(msg.name, seat.name);
+  const a = sessionAccount(msg);
+  if (a) Object.assign(seat, seatInfo(msg, seat.nickname));
+  else if (typeof msg.name === 'string' && msg.name.trim()) seat.nickname = cleanName(msg.name, seat.nickname);
   ws.meta = { room, seat: seatKey };
   if (room.disconnectTimers[seatKey]) { clearTimeout(room.disconnectTimers[seatKey]); room.disconnectTimers[seatKey] = null; }
   touch(room);
@@ -348,7 +678,6 @@ function handleMove(ws, msg) {
   if (room.seats[seat]?.ws !== ws) { fail('NOT_IN_ROOM', '你不在房间中。'); return; }
   if (room.phase !== 'playing') { fail('NOT_PLAYING', '对局未在进行中。'); return; }
   if (!room.seats.p || !room.seats.a) { fail('NOT_PLAYING', '对手尚未就位。'); return; }
-  // 严格 10 秒：即使计时器回调还没执行，超过截止时间的出招也先按超时结算
   if (room.deadline != null && Date.now() >= room.deadline) {
     onRoundTimeout(room);
     send(ws, { t: 'error', code: 'TOO_LATE', message: '已超过 10 秒，本回合按超时结算。' });

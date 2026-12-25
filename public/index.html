@@ -18,29 +18,25 @@
     <div class="top-tools">
       <span class="round" id="round">第 1 回合</span>
       <div class="diff-pop" id="diff-pop">
-        <button type="button" class="diff-btn" id="diff-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="难度设置"><span class="diff-ico">◆</span><span id="diff-label">普通</span><span class="diff-caret">▾</span></button>
+        <button type="button" class="diff-btn" id="diff-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="难度设置"><span class="diff-ico">◆</span><span id="diff-label">入门</span><span class="diff-caret">▾</span></button>
         <div class="diff-menu" id="diff-menu" role="listbox" aria-label="选择难度">
-          <button type="button" class="diff-opt" role="option" data-diff="easy" aria-selected="false"><b>简单</b><span>AI 保守，适合熟悉规则</span></button>
-          <button type="button" class="diff-opt" role="option" data-diff="normal" aria-selected="true"><b>普通</b><span>旗鼓相当的对局</span></button>
-          <button type="button" class="diff-opt" role="option" data-diff="hard" aria-selected="false"><b>困难</b><span>AI 会认真读你的出招</span></button>
+          <button type="button" class="diff-opt" role="option" data-diff="easy" aria-selected="false"><b>菜狗</b><span>随机出招，最好欺负</span></button>
+          <button type="button" class="diff-opt" role="option" data-diff="normal" aria-selected="true"><b>入门</b><span>会看你的习惯，但不多</span></button>
+          <button type="button" class="diff-opt" role="option" data-diff="hard" aria-selected="false"><b>搓区</b><span>满身骗招：逼栅栏、碎盾、反偷剁人</span></button>
         </div>
       </div>
       <button type="button" id="theme-btn" aria-label="切换深浅色" title="切换深浅色">◐</button>
     </div>
+    <div class="top-nav">
+      <button type="button" id="nav-account">注册 / 登录</button>
+      <button type="button" id="nav-info">信息</button>
+    </div>
   </header>
-  <div class="mode-tabs" role="tablist" aria-label="游戏模式">
-    <button type="button" class="mode-tab" role="tab" id="tab-single" aria-selected="true">单人对战</button>
-    <button type="button" class="mode-tab" role="tab" id="tab-online" aria-selected="false">联机对战</button>
-  </div>
   <section class="online-panel" id="online-panel" hidden aria-label="联机房间">
     <div class="sec" style="margin:0">联机对战 · 好友房间</div>
     <div id="online-entry">
-      <div class="online-row"><input id="nick" class="field" maxlength="12" placeholder="昵称（可选）" autocomplete="nickname" aria-label="昵称"></div>
-      <button type="button" class="btn primary wide" id="create-room" style="margin-top:8px">创建房间</button>
-      <div class="online-row" style="margin-top:8px">
-        <input id="join-code" class="field" maxlength="6" placeholder="房间码" autocapitalize="characters" autocomplete="off" aria-label="房间码">
-        <button type="button" class="btn" id="join-room">加入</button>
-      </div>
+      <div class="online-row"><input id="join-code" class="field" maxlength="6" placeholder="房间码" autocapitalize="characters" autocomplete="off" aria-label="房间码"></div>
+      <button type="button" class="btn primary wide" id="join-room" style="margin-top:8px">加入房间</button>
     </div>
     <div id="online-room" hidden>
       <div class="online-row" style="align-items:center;justify-content:space-between">
@@ -58,14 +54,14 @@
   <section class="arena" aria-label="对战面板">
     <div class="board">
       <div class="side me">
-        <div class="who"><b id="p-name">你</b><span class="tag">玩家</span></div>
+        <div class="who" id="p-who"></div>
         <div class="qi"><b id="p-qi">0</b><span>气</span></div>
         <div class="dots" id="p-dots"></div>
         <div class="state" id="p-status">状态正常</div>
       </div>
       <div class="vs" aria-hidden="true"></div>
       <div class="side foe">
-        <div class="who"><b id="a-name">AI</b><span class="tag" id="ai-tag">普通</span></div>
+        <div class="who" id="a-who"></div>
         <div class="qi"><b id="a-qi">0</b><span>气</span></div>
         <div class="dots" id="a-dots"></div>
         <div class="state" id="a-status">状态正常</div>
@@ -85,10 +81,68 @@
     <div class="group"><div class="sec">攻击</div><div class="row" id="row-atk"></div></div>
     <div class="group"><div class="sec">防御</div><div class="row def" id="row-def"></div></div>
   </div>
-  <div class="foot"><button type="button" id="restart">重新开始</button></div>
-  <details class="rules"><summary>查看规则</summary><div class="rules-body">攒气 +1；偷：对方 −1 气、自己 +1（对方无气偷 0；对方攒气则对方加 0、自己 +1）；剁(免)：对方偷气时直接将其杀死；小波(1)命中即胜，被小盾/栅栏挡；大波(2)命中即胜，打小盾只击碎并禁小盾 3 回合（不击败），被栅栏挡；枪(3)命中即胜，被栅栏挡；小盾(免)挡小波；栅栏(1)挡所有攻击；对波（相同攻击）双方气清零；不同攻击对撞，强招（枪＞大波＞小波）击败弱招，没有平局。开局各 0 气。<br>特殊事件（仅单机）：玩家即将获胜时 5% 被罗田拍照，双方各 50% 判负；玩家比 AI 多 3 气及以上时 20% 被罗田拍照，双方各 50% 判负；玩家 0 气且 AI 至少 3 气时 7% 触发杨姐事件，玩家 +3 气，3 回合内未获胜则气变为 -3（攒气可回到 0）；杨姐事件后 5 回合内每回合 5% 触发国洪事件，玩家接下来 2 回合不能出小盾/栅栏。<br>联机：双方同时出招，各自出招前互不可见；每回合限时 10 秒，超时未出招判负（双方都未出招则平局）；断线后座位保留 2 分钟，超时判负。</div></details>
+  <div class="foot">
+    <button type="button" id="bottom-restart">重新开始</button>
+    <div class="bottom-online-btns" id="bottom-online" hidden>
+      <button type="button" class="btn primary" id="create-room">创建房间</button>
+    </div>
+    <div class="bottom-room-btns" id="bottom-room" hidden>
+      <button type="button" id="copy-link-bottom">复制邀请链接</button>
+      <button type="button" id="leave-room-bottom">离开房间</button>
+    </div>
+    <div class="bottom-info-btns" id="bottom-info" hidden>
+      <button type="button" id="bottom-info-tab">信息</button>
+    </div>
+  </div>
+  <details class="rules"><summary>查看规则</summary><div class="rules-body">攒气 +1；偷：只能趁对方攒气时偷，成功自己 +2 气（对方攒气照常 +1），其余情况偷到 0 气；剁(免)：对方偷气时直接将其杀死；小波(1)命中即胜，被小盾/栅栏挡；大波(2)命中即胜，打小盾只击碎并禁小盾 3 回合（不击败），被栅栏挡；枪(3)命中即胜，被栅栏挡；小盾(免)挡小波；栅栏(1)挡所有攻击；对波（相同攻击）双方气清零；不同攻击对撞，强招（枪＞大波＞小波）击败弱招，没有平局。开局各 0 气。<br>联机：双方同时出招，各自出招前互不可见；每回合限时 10 秒，超时未出招判负（双方都未出招则平局）；断线后座位保留 2 分钟，超时判负。</div></details>
+  <footer class="update-note"><div class="update-head">更新公告 · v1.4.2</div><div class="update-body"><p><b>v1.4.2</b>：账号更新 —— 注册改为邮箱必填；班级和姓名改为选填（都填时才校验唯一）；新增匿名游玩（不保存数据）；登录支持邮箱。</p><p><b>v1.4.1</b>：AI 更新 —— 难度菜单改名「菜狗 / 入门 / 搓区」；搓区 AI 新增骗招：3 气逼栅栏、对手爱小盾时大波碎盾、对手常攒气时偷气、对手常偷时剁人反偷、对波陷阱与重复惩罚，并改用混合策略出招，对手猜不到下一招（单步耗时约 25ms）。</p><p><b>v1.4</b>：删除所有特殊事件；「偷」改为只能在对方攒气时获得 2 气，其余情况 0 气；新增账户注册登录、头像上传、称号与战绩；底部悬浮操作栏；信息与账户页面。</p></div></footer>
 </div>
+<nav class="dock" aria-label="底部导航">
+  <button type="button" id="bottom-play" aria-selected="true"><span class="dock-ico">⚔</span><span>对战</span></button>
+  <button type="button" id="bottom-online-tab"><span class="dock-ico">◉</span><span>联机</span></button>
+  <button type="button" id="bottom-info-tab-dock"><span class="dock-ico">ⓘ</span><span>信息</span></button>
+  <button type="button" id="bottom-account-tab"><span class="dock-ico">☺</span><span id="dock-account-label">账户</span></button>
+</nav>
 <input type="hidden" id="diff" value="normal">
+
+<div class="sheet-mask" id="auth-sheet" role="dialog" aria-modal="true" aria-label="账户登录注册">
+  <div class="sheet-card">
+    <div class="sheet-head"><h2 id="auth-title">登录账户</h2><button type="button" class="sheet-close" data-close-sheet="auth-sheet" aria-label="关闭">×</button></div>
+    <form class="auth-form" id="auth-form">
+      <label>邮箱<input class="field" id="auth-email" type="email" maxlength="60" autocomplete="email" placeholder="name@example.com" required></label>
+      <label>密码<input class="field" id="auth-password" type="password" autocomplete="current-password" placeholder="至少 4 个字符" required></label>
+      <label id="auth-nickname-row" hidden>昵称<input class="field" id="auth-nickname" maxlength="12" placeholder="游戏内显示名称"></label>
+      <label id="auth-class-row" hidden>班级（选填）<input class="field" id="auth-class" maxlength="20" placeholder="例如：高三(1)班，可留空"></label>
+      <label id="auth-realname-row" hidden>姓名（选填）<input class="field" id="auth-realname" maxlength="12" placeholder="真实姓名，可留空"></label>
+      <div class="auth-error" id="auth-error"></div>
+      <button type="submit" class="btn primary wide" id="auth-submit">登录</button>
+    </form>
+    <button type="button" class="link-btn" id="auth-switch">还没有账户？去注册</button>
+    <button type="button" class="link-btn" id="auth-guest">匿名游玩（不保存数据）</button>
+  </div>
+</div>
+
+<div class="sheet-mask" id="account-sheet" role="dialog" aria-modal="true" aria-label="账户页面">
+  <div class="sheet-card wide-card">
+    <div class="sheet-head"><h2>我的账户</h2><button type="button" class="sheet-close" data-close-sheet="account-sheet" aria-label="关闭">×</button></div>
+    <div id="acc-body"></div>
+  </div>
+</div>
+
+<div class="sheet-mask" id="info-sheet" role="dialog" aria-modal="true" aria-label="信息页面">
+  <div class="sheet-card">
+    <div class="sheet-head"><h2>信息</h2><button type="button" class="sheet-close" data-close-sheet="info-sheet" aria-label="关闭">×</button></div>
+    <div class="info-list">
+      <div><span>作者</span><b>zhizhang_retard</b></div>
+      <div><span>作者 GitHub</span><a href="https://github.com/zhengmiaowang3-afk" target="_blank" rel="noopener">https://github.com/zhengmiaowang3-afk</a></div>
+      <div><span>仓库地址</span><a href="https://github.com/zhengmiaowang3-afk/cuo_game" target="_blank" rel="noopener">https://github.com/zhengmiaowang3-afk/cuo_game</a></div>
+      <div><span>作者联系方式</span><a href="mailto:zhizhang_retard@outlook.com">zhizhang_retard@outlook.com</a></div>
+      <div><span>当前版本</span><b>1.4.2</b></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="/app.js"></script>
 </body>
 </html>
