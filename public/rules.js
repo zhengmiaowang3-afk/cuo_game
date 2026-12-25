@@ -41,15 +41,21 @@ export function resolveRound(state, pKey, aKey) {
   s.a.qi = clamp(s.a.qi - MOVES[aKey].cost);
 
   let pStealGain = 0, aStealGain = 0, pChargeGain = 0, aChargeGain = 0;
-  // 偷：只能在对方攒气时获得 2 气，其余情况获得 0 气；被剁时偷不到
+  // 偷：只能在对方攒气时偷到气 —— 偷方 +2，对方本次攒气 +0；其余情况偷到 0 气；被剁时偷不到
   if (pKey === 'steal' && aKey !== 'chop') {
     if (aKey === 'charge') { s.p.qi = clamp(s.p.qi + 2); pStealGain = 2; }
   }
   if (aKey === 'steal' && pKey !== 'chop') {
     if (pKey === 'charge') { s.a.qi = clamp(s.a.qi + 2); aStealGain = 2; }
   }
-  if (pKey === 'charge') { s.p.qi = clamp(s.p.qi + 1); pChargeGain = 1; }
-  if (aKey === 'charge') { s.a.qi = clamp(s.a.qi + 1); aChargeGain = 1; }
+  if (pKey === 'charge') {
+    if (aKey === 'steal') { pChargeGain = 0; }
+    else { s.p.qi = clamp(s.p.qi + 1); pChargeGain = 1; }
+  }
+  if (aKey === 'charge') {
+    if (pKey === 'steal') { aChargeGain = 0; }
+    else { s.a.qi = clamp(s.a.qi + 1); aChargeGain = 1; }
+  }
 
   if (pKey === 'steal') events.push({ type: 'steal', by: 'p', gained: pStealGain });
   if (aKey === 'steal') events.push({ type: 'steal', by: 'a', gained: aStealGain });

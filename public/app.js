@@ -366,8 +366,8 @@ function simulateRound(state, pKey, aKey) {
   if (aKey === 'steal' && pKey !== 'chop') {
     if (pKey === 'charge') { s.a.qi = clamp(s.a.qi + 2); ag = 2; }
   }
-  if (pKey === 'charge') { s.p.qi = clamp(s.p.qi + 1); pcg = 1; }
-  if (aKey === 'charge') { s.a.qi = clamp(s.a.qi + 1); acg = 1; }
+  if (pKey === 'charge') { if (aKey !== 'steal') { s.p.qi = clamp(s.p.qi + 1); pcg = 1; } }
+  if (aKey === 'charge') { if (pKey !== 'steal') { s.a.qi = clamp(s.a.qi + 1); acg = 1; } }
   function outcome(atk, def, target) {
     if (atk === 'smallWave') return (def === 'smallShield' || def === 'fence') ? 'blocked' : true;
     if (atk === 'bigWave') {
@@ -436,6 +436,7 @@ function aiThreatWeights(st, me, op, legal) {
   } else if (myQ === 1 && has('smallWave')) {
     w.smallWave += 0.06;
   }
+  if (myQ <= 1 && has('steal')) w.steal += 0.10; // 我气少可能攒气，对手更想偷
   if (opQ === 0) { w.charge += 0.16; w.steal += 0.06; if (has('smallShield')) w.smallShield += 0.05; }
   if (opQ === 1) { w.charge += 0.10; if (has('bigWave')) w.bigWave += 0.05; }
   if (opQ === 2) { w.charge += 0.08; if (has('bigWave')) w.bigWave += 0.06; if (has('fence')) w.fence += 0.05; }
@@ -572,10 +573,12 @@ function aiChooseRaw(st, seat, histOpp, histSelf, diff = 'hard', rng = Math.rand
       if (am === 'charge' && fenceFear >= 0.25) ev += 0.012;
       // 骗招：对手不防也顺带攒一口气垫高下一回合的重招
       if (am === 'charge' && myQ >= 2 && myQ < CAP) ev += 0.004;
-      // 偷只对攒气生效：对手攒气概率高时才偷
-      if (am === 'steal') ev += (q.charge || 0) * 0.08 - 0.012;
+      // 偷只对攒气生效：偷到 +2、对方本次攒气 +0，对手攒气概率高时才偷
+      if (am === 'steal') ev += (q.charge || 0) * 0.11 - 0.010;
       // 反偷：对手爱偷就出剁（剁只花 0 气，杀偷不亏）
-      if (am === 'chop') ev += (q.steal || 0) * 0.10 - 0.004;
+      if (am === 'chop') ev += (q.steal || 0) * 0.11 - 0.004;
+      // 攒气可能被偷成 0 气还送对手 +2，对手爱偷时别硬攒
+      if (am === 'charge') ev -= (q.steal || 0) * 0.05;
       // 对手有枪/大波时才值得栅栏和小盾
       if (am === 'fence') ev += ((q.gun || 0) + (q.bigWave || 0) + (q.smallWave || 0)) * 0.045 - 0.006;
       if (am === 'smallShield' && !(st[seat].ban >= st.round)) ev += (q.smallWave || 0) * 0.06 - 0.004;
@@ -590,7 +593,9 @@ function aiChooseRaw(st, seat, histOpp, histSelf, diff = 'hard', rng = Math.rand
       if (am === 'fence' && opQ >= 2) ev += 0.010;
       if (am === 'smallShield' && opQ >= 1 && !(st[seat].ban >= st.round)) ev += 0.004;
       if (am === 'charge' && myQ < 1) ev += 0.006;
-      if (am === 'steal' && opQ === 0) ev -= 0.01;
+      // 新偷规则：对手攒气概率越高越值得偷；自身攒气怕被偷
+      if (am === 'steal') ev += (q.charge || 0) * 0.05 - 0.006;
+      if (am === 'charge') ev -= (q.steal || 0) * 0.03;
     }
     scored.push({ k: am, ev });
   }
@@ -640,10 +645,10 @@ function describeRound(moves, events, seat, oppName) {
     else if (e.type === 'shieldBreak') lines.push('<span class="sp">' + (e.by === seat ? '你的大波击碎了' + (targetMe ? '你的' : opp + '的') : opp + '的大波击碎了' + (targetMe ? '你的' : '对手的')) + '小盾，3 回合内禁小盾（未击败对方）！</span>');
     else if (e.type === 'chopKill') lines.push(e.by === seat ? '<span class="win">你一刀剁了偷气的' + opp + '！</span>' : '<span class="lose">' + opp + '一刀剁了偷气的你！</span>');
     else if (e.type === 'steal') lines.push(e.by === seat
-      ? (e.gained ? '对方攒气，你偷到 +' + e.gained + ' 气。' : '对方未攒气，你偷到 0 气。')
-      : (e.gained ? '你攒气，' + opp + '偷到 +' + e.gained + ' 气。' : '你未攒气，' + opp + '偷到 0 气。'));
+      ? (e.gained ? '对方攒气，你偷到 +' + e.gained + ' 气，对方本次 +0 气。' : '对方未攒气，你偷到 0 气。')
+      : (e.gained ? '你攒气，' + opp + '偷到 +' + e.gained + ' 气，你本次 +0 气。' : '你未攒气，' + opp + '偷到 0 气。'));
     else if (e.type === 'charge') lines.push(e.by === seat ? '你攒气 +1。' : opp + '攒气 +1。');
-    else if (e.type === 'chargeBlocked') lines.push(e.by === seat ? '你攒气被偷，本回合加 0 气。' : opp + '攒气被偷，本回合加 0 气。');
+    else if (e.type === 'chargeBlocked') lines.push(e.by === seat ? '你攒气被偷，本次 +0 气。' : opp + '攒气被偷，本次 +0 气。');
     else if (e.type === 'timeout') {
       if (e.winner === 'draw') lines.push('<span class="sp">10 秒内双方都未出招，本回合无效（平局）。</span>');
       else lines.push('<span class="sp">10 秒内' + (e.loser === seat ? '你' : opp) + '未出招，本回合判负！</span>');

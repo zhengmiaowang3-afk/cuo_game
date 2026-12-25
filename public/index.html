@@ -103,8 +103,8 @@
       <button type="button" id="bottom-info-tab">信息</button>
     </div>
   </div>
-  <details class="rules"><summary>查看规则</summary><div class="rules-body">攒气 +1；偷：只能趁对方攒气时偷，成功自己 +2 气（对方攒气照常 +1），其余情况偷到 0 气；剁(免)：对方偷气时直接将其杀死；小波(1)命中即胜，被小盾/栅栏挡；大波(2)命中即胜，打小盾只击碎并禁小盾 3 回合（不击败），被栅栏挡；枪(3)命中即胜，被栅栏挡；小盾(免)挡小波；栅栏(1)挡所有攻击；对波（相同攻击）双方气清零；不同攻击对撞，强招（枪＞大波＞小波）击败弱招，没有平局。开局各 0 气。<br>联机：双方同时出招，各自出招前互不可见；每回合限时 10 秒，超时未出招判负（双方都未出招则平局）；断线后座位保留 2 分钟，超时判负。</div></details>
-  <footer class="update-note"><div class="update-head">更新公告 · v1.4.2</div><div class="update-body"><p><b>v1.4.2</b>：账号更新 —— 注册改为邮箱必填；班级和姓名改为选填（都填时才校验唯一）；新增匿名游玩（不保存数据）；登录支持邮箱；支持安装为手机 App（PWA）。</p><p><b>v1.4.1</b>：AI 更新 —— 难度菜单改名「菜狗 / 入门 / 搓区」；搓区 AI 新增骗招：3 气逼栅栏、对手爱小盾时大波碎盾、对手常攒气时偷气、对手常偷时剁人反偷、对波陷阱与重复惩罚，并改用混合策略出招，对手猜不到下一招（单步耗时约 25ms）。</p><p><b>v1.4</b>：删除所有特殊事件；「偷」改为只能在对方攒气时获得 2 气，其余情况 0 气；新增账户注册登录、头像上传、称号与战绩；底部悬浮操作栏；信息与账户页面。</p></div></footer>
+  <details class="rules"><summary>查看规则</summary><div class="rules-body">攒气 +1；偷：只能趁对方攒气时偷，成功自己 +2 气（对方本次 +0 气），其余情况偷到 0 气；剁(免)：对方偷气时直接将其杀死；小波(1)命中即胜，被小盾/栅栏挡；大波(2)命中即胜，打小盾只击碎并禁小盾 3 回合（不击败），被栅栏挡；枪(3)命中即胜，被栅栏挡；小盾(免)挡小波；栅栏(1)挡所有攻击；对波（相同攻击）双方气清零；不同攻击对撞，强招（枪＞大波＞小波）击败弱招，没有平局。开局各 0 气。<br>联机：双方同时出招，各自出招前互不可见；每回合限时 10 秒，超时未出招判负（双方都未出招则平局）；断线后座位保留 2 分钟，超时判负。</div></details>
+  <footer class="update-note"><div class="update-head">更新公告 · v1.4.3</div><div class="update-body"><p><b>v1.4.3</b>：规则与 AI 更新 —— 「偷」改为趁对方攒气时偷到自己 +2 气、对方本次 +0 气；AI 按新规则调整偷/反偷/攒气权重。</p><p><b>v1.4.2</b>：账号更新 —— 注册改为邮箱必填；班级和姓名改为选填（都填时才校验唯一）；新增匿名游玩（不保存数据）；登录支持邮箱；支持安装为手机 App（PWA）。</p><p><b>v1.4.1</b>：AI 更新 —— 难度菜单改名「菜狗 / 入门 / 搓区」；搓区 AI 新增骗招：3 气逼栅栏、对手爱小盾时大波碎盾、对手常攒气时偷气、对手常偷时剁人反偷、对波陷阱与重复惩罚，并改用混合策略出招，对手猜不到下一招（单步耗时约 25ms）。</p><p><b>v1.4</b>：删除所有特殊事件；「偷」改为只能在对方攒气时获得 2 气，其余情况 0 气；新增账户注册登录、头像上传、称号与战绩；底部悬浮操作栏；信息与账户页面。</p></div></footer>
 </div>
 <nav class="dock" aria-label="底部导航">
   <button type="button" id="bottom-play" aria-selected="true"><span class="dock-ico">⚔</span><span>对战</span></button>
@@ -146,7 +146,7 @@
       <div><span>作者 GitHub</span><a href="https://github.com/zhengmiaowang3-afk" target="_blank" rel="noopener">https://github.com/zhengmiaowang3-afk</a></div>
       <div><span>仓库地址</span><a href="https://github.com/zhengmiaowang3-afk/cuo_game" target="_blank" rel="noopener">https://github.com/zhengmiaowang3-afk/cuo_game</a></div>
       <div><span>作者联系方式</span><a href="mailto:zhizhang_retard@outlook.com">zhizhang_retard@outlook.com</a></div>
-      <div><span>当前版本</span><b>1.4.2</b></div>
+      <div><span>当前版本</span><b>1.4.3</b></div>
     </div>
     <button type="button" class="btn primary wide" id="install-app" hidden style="margin-top:14px">安装到桌面</button>
   </div>
