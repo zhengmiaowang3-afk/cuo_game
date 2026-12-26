@@ -66,6 +66,7 @@ function setSession(token, account) {
     else localStorage.removeItem('cuoshou_session');
   } catch (e) {}
   updateAccountUI();
+  syncRealnameGate();
   if (changed) {
     if (pageStack.includes('friends-page')) renderFriendsPage();
     syncSocial();
@@ -121,6 +122,7 @@ function syncPages() {
     el.classList.toggle('open', on);
     if (on) el.hidden = false; else el.hidden = true;
   }
+  syncRealnameGate();
 }
 function openPage(id) {
   const el = $(id);
@@ -157,6 +159,40 @@ function pageSwitchBlur() {
   body.classList.add('mode-switch');
   pageSwitchBlur._t = setTimeout(() => body.classList.remove('mode-switch'), 280);
 }
+
+// ===== 强制实名注册提示（全屏、不能关闭；只有填写了真实班级与姓名的账户可跳过） =====
+function needsRealnameGate() {
+  // 有 token 但账户资料还没拉回来时先不提示，等 /api/me 返回后再判断
+  if (user.token && !user.account) return false;
+  const a = user.account;
+  return !(a && a.className && a.realName);
+}
+function syncRealnameGate() {
+  const gate = $('realname-gate');
+  if (!gate) return;
+  // 打开注册页或（已登录时）账户资料页时临时让出，页面一关若仍未实名，提示立刻重新盖回来
+  const editing = pageStack.includes('auth-page') || (user.account && pageStack.includes('account-page'));
+  const show = needsRealnameGate() && !editing;
+  gate.hidden = !show;
+  const go = $('realname-gate-go');
+  if (go) go.textContent = user.account ? '去完善资料' : '去注册';
+}
+$('realname-gate-go').onclick = () => {
+  hideUpdateScreen();
+  if (user.account) {
+    renderAccountPage();
+    openSheet('account-page');
+    syncRealnameGate();
+    if ($('acc-class')) { $('acc-class').focus(); $('acc-class').scrollIntoView && $('acc-class').scrollIntoView({ block: 'center' }); }
+    return;
+  }
+  setAuthMode(true);
+  openSheet('auth-page');
+  syncRealnameGate();
+  if ($('auth-class')) $('auth-class').focus();
+};
+// 页面打开后 5 秒内必现：1.2 秒后拉起一次（此后登录/切换页面都会同步）
+setTimeout(syncRealnameGate, 1200);
 
 // ===== 全屏版本更新公告 =====
 function renderUpdateList() {
@@ -242,6 +278,7 @@ $('auth-form').addEventListener('submit', async e => {
   if (!reg) { delete body.nickname; delete body.className; delete body.realName; }
   $('auth-submit').disabled = true;
   try {
+    if (reg && (!body.className || !body.realName)) { $('auth-error').textContent = '请填写真实的班级与姓名再注册。'; return; }
     const res = await api(reg ? '/api/register' : '/api/login', body);
     if (!res.ok) { $('auth-error').textContent = res.error || '操作失败。'; return; }
     setSession(res.token, res.account);
@@ -280,8 +317,8 @@ function renderAccountPage() {
     '<div class="subhead">修改账户信息</div>' +
     '<form id="acc-form" class="auth-form">' +
     '<label>昵称<input class="field" id="acc-nickname" maxlength="12" value="' + escapeHTML(a.nickname) + '"></label>' +
-    '<label>班级（选填）<input class="field" id="acc-class" maxlength="20" value="' + escapeHTML(a.className) + '" placeholder="可留空"></label>' +
-    '<label>姓名（选填）<input class="field" id="acc-realname" maxlength="12" value="' + escapeHTML(a.realName) + '" placeholder="可留空"></label>' +
+    '<label>班级（真实班级）<input class="field" id="acc-class" maxlength="20" value="' + escapeHTML(a.className) + '" placeholder="例如：高三(1)班"></label>' +
+    '<label>姓名（真实姓名）<input class="field" id="acc-realname" maxlength="12" value="' + escapeHTML(a.realName) + '" placeholder="请填写真实姓名"></label>' +
     '<label>新密码（留空不修改）<input class="field" id="acc-password" type="password" autocomplete="new-password" placeholder="至少 4 个字符"></label>' +
     '<label>头像（PNG/JPG/WebP/GIF，≤512KB）<input class="field" id="acc-avatar" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>' +
     '<div class="acc-actions"><button type="submit" class="btn primary" id="acc-save">保存修改</button><button type="button" class="btn" id="acc-clear-avatar">恢复默认头像</button></div>' +
@@ -294,6 +331,7 @@ function renderAccountPage() {
       className: $('acc-class').value.trim(),
       realName: $('acc-realname').value.trim(),
     };
+    if (!body.className || !body.realName) { $('acc-error').textContent = '请填写真实的班级与姓名。'; return; }
     if ($('acc-password').value) body.password = $('acc-password').value;
     try {
       const av = await readAvatarFile($('acc-avatar').files && $('acc-avatar').files[0]);
