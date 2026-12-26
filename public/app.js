@@ -2,8 +2,9 @@ import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTe
 import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 const UPDATES = [
+  ['v1.5.1', '搓团联机修复 —— 修复选择搓团后点「创建房间」界面仍停留在入口、看不到房间码和大厅的问题；创建房间后底部按钮与房间面板现在会正确切换；顺带修正打招呼/邀请时房间类型与实际不一致、好友搜索框刷新时被清空、重新连接状态标志未复位等问题。'],
   ['v1.5.0', '好友与邀请 —— 账户页可查看并复制自己的 UID，按 UID 搜索添加好友、同意或拒绝申请；好友之间可实时聊天（聊天记录不保存，刷新即消失）；在线好友可一键邀请对战或搓团，对方会收到邀请通知并加入房间。'],
   ['v1.4.9', '图标统一 —— 底部导航、账户、信息、联机、对战、难度选择、返回按钮与深浅色切换全部改为线条 SVG 图标，不再使用 emoji / 特殊字符，打包 APK 后各机型显示一致。'],
   ['v1.4.8', '联机修复 —— 后加入房间（a 座位）时不再把对手的气量和状态当成自己的：左侧始终显示自己、右侧显示对手，出招判定与战报也按自己的座位计算；合并重复的规则模拟、去除重复的战报行与无用代码。'],
@@ -338,6 +339,7 @@ function renderSocial() {
   }
   if (!box) { renderChatPanel(); return; }
   if (!user.account) { box.innerHTML = ''; renderChatPanel(); return; }
+  const keepInput = $('friend-search-input') ? $('friend-search-input').value : '';
   const uid = social.uid || user.account.uid || '';
   const reqs = social.requests.map(r =>
     '<li class="friend-row"><img src="' + avatarSrc(r.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(r.nickname) + '</b><span class="friend-sub">' + escapeHTML(r.uid) + '</span></div>' +
@@ -371,6 +373,7 @@ function renderSocial() {
     '<ul class="friend-list" id="friend-requests">' + (reqs || '<li class="friend-empty">暂无好友申请</li>') + '</ul>' +
     '<div class="subhead">我的好友' + (social.friends.length ? '（' + social.friends.length + '）' : '') + '</div>' +
     '<ul class="friend-list" id="friend-list">' + (friends || '<li class="friend-empty">还没有好友，搜索 UID 添加吧</li>') + '</ul>';
+  if (keepInput && $('friend-search-input')) $('friend-search-input').value = keepInput;
   $('uid-copy').onclick = copyUid;
   $('friend-search-btn').onclick = searchFriend;
   $('friend-search-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchFriend(); } });
@@ -665,7 +668,12 @@ function statusText(g, seat) {
 }
 
 function render() {
-  if (isTeamMode()) { renderTeamMode(); return; }
+  if (isTeamMode()) {
+    renderTeamMode();
+    // 搓团模式下也要同步联机面板：建房/进房后隐藏入口并显示房间与底部按钮
+    if (online.mode === 'online') renderOnlineChrome();
+    return;
+  }
   setDuelVisible(true);
   const inOnline = online.mode === 'online';
   const hasGame = !inOnline || !!online.game;
@@ -1387,6 +1395,7 @@ function applyTeamRoom(msg) {
   renderLobby();
   if (online.phase === 'waiting' || online.lobby) {
     online.startedForGame = false; online.loggedCount = 0;
+    if (/正在(创建|加入)房间/.test($('net-note').textContent)) setNote('', '');
     $('room-hint').textContent = '把房间码或链接发给朋友，可在大厅换队；房主点「开始对局」。';
   } else {
     $('room-hint').textContent = '';
@@ -1451,8 +1460,9 @@ function ensureSocket() {
     ws.onopen = () => {
       clearTimeout(timer);
       online.reconnectDelay = 500;
+      online.intentional = false;
       wsSend({ t: 'hello', session: user.token || '' });
-      if (online.token && online.code && !ws.socialOnly) wsSend({ t: 'resume', code: online.code, token: online.token, session: user.token });
+      if (online.token && online.code) wsSend({ t: 'resume', code: online.code, token: online.token, session: user.token });
       if (!settled) { settled = true; resolve(ws); }
     };
     ws.onmessage = e => { try { handleServer(JSON.parse(e.data)); } catch (err) { console.error(err); } };
@@ -1691,6 +1701,7 @@ function renderOnlineChrome() {
     if (online.active) renderLobby();
     return;
   }
+  if ($('team-lobby') && !$('team-lobby').hidden) { $('team-lobby').hidden = true; $('team-lobby').innerHTML = ''; }
   if (inOnline && online.active && online.phase === 'over' && online.againMe && !online.againOpp && online.opponent && online.opponentConnected) {
     setNote('已请求再来一局，等待对方确认…', '');
   }
@@ -1738,7 +1749,9 @@ function sendMove(key) {
 }
 
 function resetRoom() {
-  online.active = false; online.kind = 'duel'; online.code = null; online.token = null; online.seat = null;
+  online.active = false;
+  online.kind = ($('online-kind') && $('online-kind').value === 'team') ? 'team' : 'duel';
+  online.code = null; online.token = null; online.seat = null;
   online.game = null; online.phase = 'waiting'; online.pendingMe = false; online.opponent = null;
   online.units = []; online.targets = null; online.yourTarget = null; online.yourPending = false;
   online.lobby = false; online.host = null; online.side = null; online.stage = 'target'; online.selectedTarget = null;
@@ -1803,6 +1816,7 @@ function switchMode(mode) {
   online.mode = mode;
   closeDiff();
   if (mode === 'online') {
+    online.kind = $('online-kind') && $('online-kind').value === 'team' ? 'team' : 'duel';
     try {
       const q = new URLSearchParams(location.search).get('room');
       if (q) $('join-code').value = q.toUpperCase().slice(0, 6);
@@ -1858,6 +1872,7 @@ $('bottom-info-tab').onclick = () => openSheet('info-page');
 $('bottom-info-tab-dock').onclick = () => openSheet('info-page');
 $('bottom-account-tab').onclick = () => { renderAccountPage(); openSheet('account-page'); };
 $('nav-info').onclick = () => openSheet('info-page');
+$('online-kind').onchange = () => { if (online.mode === 'online' && !online.active) { online.kind = $('online-kind').value === 'team' ? 'team' : 'duel'; renderOnlineChrome(); render(); } };
 $('create-room').onclick = createRoom;
 $('join-room').onclick = joinRoom;
 $('join-code').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
