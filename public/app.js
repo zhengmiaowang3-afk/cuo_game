@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
 const APP_VERSION = '1.5.6';
 const UPDATES = [
-  ['v1.5.6', '在线时间榜 —— 排行榜新增「在线时间榜」，与 AI 榜、联机榜合并在一起，按累计在线时长排名（在线中实时累计，断线自动保存）；玩家主页同步显示累计在线时间。'],
+  ['v1.5.6', '在线时间榜 —— 排行榜新增「在线时间榜」，与 AI 榜、联机榜合并在一起，按今日在线时长排名（每天 0 点清零，在线中实时累计、断线自动保存）；玩家主页同步显示今日在线时间。'],
   ['v1.5.5', '排行榜与玩家主页 —— 标题下方新增「排行榜」，分 AI 榜和联机榜（按获胜次数排名），显示名次、昵称、真实姓名、班级、UID 与胜率，并可直接加好友；点击任意头像可查看对方主页（AI/联机游玩场次、胜利场次与胜率）。'],
   ['v1.5.4', '在线玩家 —— 标题下方显示当前在线人数，点开可查看全部在线玩家的昵称、真实姓名、班级与 UID，并一键加好友（需对方同意）；聊天页在好友昵称后显示真实姓名；访客只能看到人数，完整名单仅登录账户可见。'],
   ['v1.5.3', '好友入口与聊天整合 —— 底栏新增「好友」入口（五个按钮），移除顶栏的好友按钮；聊天不再弹出独立浮窗，点好友「聊天」直接进入好友页内的会话视图（可返回列表），聊天记录依旧不保存。'],
@@ -566,7 +566,7 @@ function renderRankPage() {
   if (tabTime) tabTime.setAttribute('aria-selected', String(kind === 'time'));
   const hint = $('rank-hint');
   if (hint) hint.textContent = kind === 'time'
-    ? '在线时间榜按累计在线时长排名（在线中会实时累计）。'
+    ? '在线时间榜按今日在线时长排名（每天 0 点清零，在线中会实时累计）。'
     : (kind === 'ai' ? 'AI 榜' : '联机榜') + '按获胜次数排名，同胜场按胜率、场次排序。';
   const rows = rank.lists[kind];
   if (!rows) {
@@ -581,7 +581,7 @@ function renderRankPage() {
     const meta = [p.className ? escapeHTML(p.className) : '', escapeHTML(p.uid || '')].filter(Boolean).join(' · ');
     let line = '';
     if (kind === 'time') {
-      line = '在线 ' + fmtOnlineTime(p.stats.onlineSeconds || 0) + (p.online ? ' · 当前在线' : '');
+      line = '今日在线 ' + fmtOnlineTime(p.stats.onlineSeconds || 0) + (p.online ? ' · 当前在线' : '');
     } else {
       const played = kind === 'ai' ? p.stats.aiPlayed : p.stats.onlinePlayed;
       const wins = kind === 'ai' ? p.stats.aiWins : p.stats.onlineWins;
@@ -653,7 +653,7 @@ function renderProfile(p) {
       '<div class="profile-stat"><b>' + s.onlinePlayed + '</b><span>联机游玩场次</span></div>' +
       '<div class="profile-stat"><b>' + s.onlineWins + '</b><span>联机胜利场次</span></div>' +
       '<div class="profile-stat"><b>' + s.onlineWinRate + '%</b><span>联机胜率</span></div>' +
-      '<div class="profile-stat"><b>' + fmtOnlineTime(s.onlineSeconds || 0) + '</b><span>累计在线时间</span></div>' +
+      '<div class="profile-stat"><b>' + fmtOnlineTime(s.onlineSeconds || 0) + '</b><span>今日在线时间</span></div>' +
     '</div>';
   box.querySelectorAll('.profile-add').forEach(b => { b.onclick = async () => { await friendAction('/api/friend/request', b.dataset.uid, '好友申请已发送'); loadProfile(p.uid); }; });
   box.querySelectorAll('.profile-accept').forEach(b => { b.onclick = async () => { await acceptFriendReq(b.dataset.uid); loadProfile(p.uid); }; });
