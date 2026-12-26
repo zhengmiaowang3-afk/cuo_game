@@ -2,8 +2,9 @@ import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTe
 import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.5.2';
 const UPDATES = [
+  ['v1.5.2', '好友独立页面 —— 好友与聊天从账户页拆出为独立「好友」页面，顶栏新增「好友」入口，账户页保留「打开好友与聊天」按钮；好友页包含我的 UID、按 UID 搜索添加、好友申请与好友列表，未登录时显示登录引导。'],
   ['v1.5.1', '搓团联机修复 —— 修复选择搓团后点「创建房间」界面仍停留在入口、看不到房间码和大厅的问题；创建房间后底部按钮与房间面板现在会正确切换；顺带修正打招呼/邀请时房间类型与实际不一致、好友搜索框刷新时被清空、重新连接状态标志未复位等问题。'],
   ['v1.5.0', '好友与邀请 —— 账户页可查看并复制自己的 UID，按 UID 搜索添加好友、同意或拒绝申请；好友之间可实时聊天（聊天记录不保存，刷新即消失）；在线好友可一键邀请对战或搓团，对方会收到邀请通知并加入房间。'],
   ['v1.4.9', '图标统一 —— 底部导航、账户、信息、联机、对战、难度选择、返回按钮与深浅色切换全部改为线条 SVG 图标，不再使用 emoji / 特殊字符，打包 APK 后各机型显示一致。'],
@@ -61,7 +62,10 @@ function setSession(token, account) {
     else localStorage.removeItem('cuoshou_session');
   } catch (e) {}
   updateAccountUI();
-  if (changed) syncSocial();
+  if (changed) {
+    if (pageStack.includes('friends-page')) renderFriendsPage();
+    syncSocial();
+  }
 }
 // 账号变化或连接建立后，向服务器登记在线身份并拉取好友/申请
 function syncSocial() {
@@ -263,7 +267,7 @@ function renderAccountPage() {
   $('acc-body').innerHTML =
     '<div class="acc-hero"><img src="' + avatarSrc(a.avatar) + '" alt=""><div><b>' + escapeHTML(a.nickname) + '</b><div class="acc-sub">' + escapeHTML(a.account) + ' · <span class="title-tag">' + escapeHTML(a.title || '菜狗') + '</span></div>' + ((a.className || a.realName) ? '<div class="acc-sub">' + escapeHTML([a.className, a.realName].filter(Boolean).join(' ')) + '</div>' : '') + '</div></div>' +
     '<div class="acc-stats"><div><b>' + s.aiPlayed + '</b><span>AI 对战</span></div><div><b>' + s.aiWins + '</b><span>AI 获胜</span></div><div><b>' + s.onlinePlayed + '</b><span>联机对战</span></div><div><b>' + s.onlineWins + '</b><span>联机获胜</span></div></div>' +
-    '<div id="social-box"></div>' +
+    '<button type="button" class="btn wide" id="acc-open-friends" style="margin-top:12px">打开好友与聊天</button>' +
     '<div class="subhead">称号（点击已解锁称号使用，或自定义）</div><div class="title-list">' + stars + '</div>' +
     '<div class="title-custom"><input class="field" id="acc-title-input" maxlength="8" value="' + escapeHTML(curTitle) + '" placeholder="自定义称号（最多 8 字）"><button type="button" class="btn" id="acc-title-save">设置称号</button><button type="button" class="btn" id="acc-title-auto">自动称号</button></div><div class="auth-error" id="title-error"></div>' +
     '<div class="subhead">修改账户信息</div>' +
@@ -319,12 +323,14 @@ function renderAccountPage() {
     else showToast(res.error || '操作失败', true);
   };
   $('acc-logout').onclick = () => { setSession('', null); renderAccountPage(); showToast('已退出登录'); if (online.mode === 'online') render(); };
+  $('acc-open-friends').onclick = () => { renderFriendsPage(); openSheet('friends-page'); };
   renderSocial();
 }
 // ===== 好友 / 聊天 / 邀请（聊天记录只在内存，刷新后清空） =====
 function friendByUid(uid) { return social.friends.find(f => f.uid === uid) || null; }
+function renderFriendsPage() { renderSocial(); }
 function renderSocial() {
-  const box = $('social-box');
+  const box = $('friend-body');
   const bar = $('invite-bar');
   if (bar) {
     const inv = social.invite;
@@ -338,7 +344,13 @@ function renderSocial() {
     } else bar.innerHTML = '';
   }
   if (!box) { renderChatPanel(); return; }
-  if (!user.account) { box.innerHTML = ''; renderChatPanel(); return; }
+  if (!user.account) {
+    box.innerHTML = '<div class="hint">' + (guest.active ? '当前是匿名游玩：登录正式账户后才能加好友与聊天。' : '登录账户后即可查看 UID、添加好友、实时聊天并邀请好友对战。') + '</div>' +
+      '<button type="button" class="btn primary wide" id="friends-go-auth">注册 / 登录</button>';
+    $('friends-go-auth').onclick = () => { closeSheet('friends-page'); openSheet('auth-page'); };
+    renderChatPanel();
+    return;
+  }
   const keepInput = $('friend-search-input') ? $('friend-search-input').value : '';
   const uid = social.uid || user.account.uid || '';
   const reqs = social.requests.map(r =>
@@ -560,6 +572,7 @@ function handleSocialMessage(msg) {
   return false;
 }
 $('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
+$('nav-friends').onclick = () => { renderFriendsPage(); openSheet('friends-page'); };
 updateAccountUI();
 if (user.token) api('/api/me').then(res => { if (res.ok && res.account) { setSession(user.token, res.account); syncSocial(); } else setSession('', null); }).catch(() => {});
 
