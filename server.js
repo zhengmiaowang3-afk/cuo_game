@@ -175,8 +175,8 @@ function publicAccount(a) {
 function friendCard(acc, online = false) {
   if (!acc) return null;
   return {
-    uid: acc.uid, nickname: acc.nickname, avatar: acc.avatar || '',
-    title: currentTitle(acc), online: !!online,
+    uid: acc.uid, nickname: acc.nickname, realName: acc.realName || '', className: acc.className || '',
+    avatar: acc.avatar || '', title: currentTitle(acc), online: !!online,
   };
 }
 const TITLES = [
@@ -300,6 +300,7 @@ async function handleApi(req, res, url) {
         if (!okAv) { httpJson(res, 400, { ok: false, error: '头像格式或大小不支持（PNG/JPG/WebP/GIF，≤512KB）。' }); return true; }
       }
       await saveAccounts();
+      broadcastPresence();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
       return true;
     }
@@ -311,6 +312,7 @@ async function handleApi(req, res, url) {
       if (want && TITLES.some(x => x.name === want) && !unlocked.includes(want)) { httpJson(res, 400, { ok: false, error: '该称号尚未解锁。' }); return true; }
       me.title = want;
       await saveAccounts();
+      broadcastPresence();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
       return true;
     }
@@ -347,6 +349,7 @@ async function handleApi(req, res, url) {
       saveAccounts();
       pushToAccount(target.uid, { t: 'friendRequest', from: friendCard(me) });
       sendSocial(target.uid);
+      broadcastPresence();
       httpJson(res, 200, { ok: true });
       return true;
     }
@@ -366,6 +369,7 @@ async function handleApi(req, res, url) {
       me.friendReqs = (me.friendReqs || []).filter(id => id !== uid);
       saveAccounts();
       sendSocial(me.uid);
+      broadcastPresence();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
       return true;
     }
@@ -380,6 +384,7 @@ async function handleApi(req, res, url) {
       saveAccounts();
       sendSocial(me.uid);
       if (otherAcc) sendSocial(otherAcc.uid);
+      broadcastPresence();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
       return true;
     }
@@ -485,6 +490,7 @@ function acceptFriend(me, other) {
   pushToAccount(other.uid, { t: 'friendAdded', friend: friendCard(me) });
   sendSocial(me.uid);
   sendSocial(other.uid);
+  broadcastPresence();
 }
 function accountBySession(session) {
   if (typeof session !== 'string' || !session) return null;
@@ -493,13 +499,21 @@ function accountBySession(session) {
 function bindSocial(ws, session) {
   unbindSocial(ws);
   const acc = accountBySession(session);
-  if (!acc) { send(ws, { t: 'social', ok: true, uid: '', friends: [], requests: [] }); return; }
+  socialSockets.add(ws);
+  if (!acc) {
+    send(ws, { t: 'social', ok: true, uid: '', friends: [], requests: [] });
+    send(ws, presenceViewFor(ws));
+    broadcastPresence();
+    return;
+  }
   ws.socialUid = acc.uid; ws.sessionToken = session;
   let set = socketsByUid.get(acc.uid);
   if (!set) { set = new Set(); socketsByUid.set(acc.uid, set); }
   set.add(ws);
   send(ws, socialView(acc));
+  send(ws, presenceViewFor(ws));
   broadcastFriendStatus(acc.uid, true);
+  broadcastPresence();
 }
 function unbindSocial(ws) {
   const uid = ws.socialUid;
@@ -531,7 +545,37 @@ function requestCardsFor(acc) {
   return out;
 }
 function socialView(acc) {
-  return { t: 'social', ok: true, uid: acc.uid, friends: friendCardsFor(acc), requests: requestCardsFor(acc) };
+  const outgoing = accounts.filter(x => (x.friendReqs || []).includes(acc.uid)).map(x => x.uid);
+  return { t: 'social', ok: true, uid: acc.uid, friends: friendCardsFor(acc), requests: requestCardsFor(acc), outgoing };
+}
+// ===== 在线人数与在线玩家列表 =====
+// 规则：访客只拿得到在线人数（people 恒为空数组），完整名单只发给已登录账户。
+const socialSockets = new Set();
+function onlineAccounts() {
+  const out = [];
+  for (const uid of socketsByUid.keys()) {
+    const acc = accounts.find(a => a.uid === uid);
+    if (!acc) continue;
+    out.push(acc);
+  }
+  out.sort((a, b) => String(a.nickname || '').localeCompare(String(b.nickname || ''), 'zh'));
+  return out;
+}
+function presenceViewFor(ws) {
+  const acc = ws && ws.socialUid ? accounts.find(a => a.uid === ws.socialUid) : null;
+  const count = socketsByUid.size;
+  if (!acc) return { t: 'onlinePeople', count, people: [], needLogin: true };
+  const people = onlineAccounts().map(a => ({
+    ...friendCard(a, true),
+    isSelf: a.uid === acc.uid,
+    isFriend: (acc.friends || []).includes(a.uid),
+    requested: (a.friendReqs || []).includes(acc.uid),
+    incoming: (acc.friendReqs || []).includes(a.uid),
+  }));
+  return { t: 'onlinePeople', count, people };
+}
+function broadcastPresence() {
+  for (const ws of socialSockets) send(ws, presenceViewFor(ws));
 }
 function sendSocial(uid) {
   const acc = accounts.find(a => a.uid === uid); if (!acc) return;
@@ -1331,7 +1375,12 @@ wss.on('connection', ws => {
       default: send(ws, { t: 'error', code: 'UNKNOWN', message: '未知消息。' });
     }
   });
-  ws.on('close', () => { unbindSocial(ws); handleGone(ws, { immediate: false }); });
+  ws.on('close', () => {
+    const wasSocial = socialSockets.delete(ws);
+    unbindSocial(ws);
+    if (wasSocial) broadcastPresence();
+    handleGone(ws, { immediate: false });
+  });
   ws.on('error', () => {});
 });
 

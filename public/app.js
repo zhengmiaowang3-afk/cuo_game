@@ -3,8 +3,9 @@ import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
-const APP_VERSION = '1.5.3';
+const APP_VERSION = '1.5.4';
 const UPDATES = [
+  ['v1.5.4', '在线玩家 —— 标题下方显示当前在线人数，点开可查看全部在线玩家的昵称、真实姓名、班级与 UID，并一键加好友（需对方同意）；聊天页在好友昵称后显示真实姓名；访客只能看到人数，完整名单仅登录账户可见。'],
   ['v1.5.3', '好友入口与聊天整合 —— 底栏新增「好友」入口（五个按钮），移除顶栏的好友按钮；聊天不再弹出独立浮窗，点好友「聊天」直接进入好友页内的会话视图（可返回列表），聊天记录依旧不保存。'],
   ['v1.5.2', '好友独立页面 —— 好友与聊天从账户页拆出为独立「好友」页面，顶栏新增「好友」入口，账户页保留「打开好友与聊天」按钮；好友页包含我的 UID、按 UID 搜索添加、好友申请与好友列表，未登录时显示登录引导。'],
   ['v1.5.1', '搓团联机修复 —— 修复选择搓团后点「创建房间」界面仍停留在入口、看不到房间码和大厅的问题；创建房间后底部按钮与房间面板现在会正确切换；顺带修正打招呼/邀请时房间类型与实际不一致、好友搜索框刷新时被清空、重新连接状态标志未复位等问题。'],
@@ -34,6 +35,7 @@ const online = {
 const social = {
   uid: '', friends: [], requests: [], search: null, searchMsg: '',
   chats: {}, openChatUid: '', invite: null, pendingInvite: null,
+  onlinePeople: [], onlineTotal: 0,
 };
 
 // ===== 账号系统 =====
@@ -74,8 +76,11 @@ function syncSocial() {
   if (!user.token) {
     social.uid = ''; social.friends = []; social.requests = []; social.search = null; social.searchMsg = '';
     social.chats = {}; social.openChatUid = ''; social.invite = null;
+    social.onlinePeople = []; social.onlineTotal = 0;
     if (online.ws && online.ws.readyState === WebSocket.OPEN) wsSend({ t: 'hello', session: '' });
     renderSocial();
+    renderOnlineCount();
+    if (pageStack.includes('online-page')) renderOnlinePage();
     return;
   }
   ensureSocket().then(() => { wsSend({ t: 'hello', session: user.token }); }).catch(() => {});
@@ -357,11 +362,11 @@ function renderSocial() {
   const keepInput = $('friend-search-input') ? $('friend-search-input').value : '';
   const uid = social.uid || user.account.uid || '';
   const reqs = social.requests.map(r =>
-    '<li class="friend-row"><img src="' + avatarSrc(r.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(r.nickname) + '</b><span class="friend-sub">' + escapeHTML(r.uid) + '</span></div>' +
+    '<li class="friend-row"><img src="' + avatarSrc(r.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(r.nickname) + (r.realName ? ' <span class="online-real">' + escapeHTML(r.realName) + '</span>' : '') + '</b><span class="friend-sub">' + escapeHTML(r.uid) + '</span></div>' +
     '<button type="button" class="btn primary friend-accept" data-uid="' + escapeHTML(r.uid) + '">同意</button>' +
     '<button type="button" class="btn friend-decline" data-uid="' + escapeHTML(r.uid) + '">拒绝</button></li>').join('');
   const friends = social.friends.map(f =>
-    '<li class="friend-row"><img src="' + avatarSrc(f.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(f.nickname) + '</b><span class="friend-sub"><i class="friend-dot' + (f.online ? ' on' : '') + '"></i>' + (f.online ? '在线' : '离线') + ' · ' + escapeHTML(f.uid) + '</span></div>' +
+    '<li class="friend-row"><img src="' + avatarSrc(f.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(f.nickname) + (f.realName ? ' <span class="online-real">' + escapeHTML(f.realName) + '</span>' : '') + '</b><span class="friend-sub"><i class="friend-dot' + (f.online ? ' on' : '') + '"></i>' + (f.online ? '在线' : '离线') + ' · ' + escapeHTML(f.uid) + '</span></div>' +
     '<button type="button" class="btn friend-chat" data-uid="' + escapeHTML(f.uid) + '">聊天</button>' +
     '<button type="button" class="btn friend-invite" data-uid="' + escapeHTML(f.uid) + '" data-kind="duel"' + (f.online ? '' : ' disabled') + '>对战</button>' +
     '<button type="button" class="btn friend-invite" data-uid="' + escapeHTML(f.uid) + '" data-kind="team"' + (f.online ? '' : ' disabled') + '>搓团</button>' +
@@ -374,7 +379,7 @@ function renderSocial() {
     else if (u.incoming) act = '<button type="button" class="btn primary" id="friend-search-accept">同意申请</button>';
     else if (u.requested) act = '<span class="tag">已申请</span>';
     else act = '<button type="button" class="btn primary" id="friend-search-add">加好友</button>';
-    searchHTML = '<li class="friend-row friend-found"><img src="' + avatarSrc(u.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(u.nickname) + '</b><span class="friend-sub">' + escapeHTML(u.uid) + '</span></div>' + act + '</li>';
+    searchHTML = '<li class="friend-row friend-found"><img src="' + avatarSrc(u.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(u.nickname) + (u.realName ? ' <span class="online-real">' + escapeHTML(u.realName) + '</span>' : '') + '</b><span class="friend-sub">' + escapeHTML(u.uid) + '</span></div>' + act + '</li>';
   }
   box.innerHTML =
     '<div class="subhead">我的 UID</div>' +
@@ -428,7 +433,11 @@ async function addFriend(uid) {
     showToast(res.accepted ? '对方也申请过，已成为好友' : '好友申请已发送');
     social.searchMsg = '';
     if (social.search) { social.search.requested = !res.accepted; social.search.isFriend = !!res.accepted; }
-    renderSocial(); syncSocial();
+    const p = social.onlinePeople.find(x => x.uid === uid);
+    if (p) { p.isFriend = !!res.accepted; p.requested = !res.accepted; }
+    renderSocial();
+    if (pageStack.includes('online-page')) renderOnlinePage();
+    syncSocial();
   } catch (e) { social.searchMsg = '无法连接服务器。'; renderSocial(); }
 }
 async function acceptFriendReq(uid) {
@@ -441,7 +450,65 @@ async function friendAction(path, uid, okText) {
     if (res.account) setSession(user.token, res.account);
     showToast(okText);
     if (social.search && social.search.uid === uid) { social.search = null; }
+    const p = social.onlinePeople.find(x => x.uid === uid);
+    if (p) {
+      if (path === '/api/friend/accept') { p.isFriend = true; p.incoming = false; p.requested = false; }
+      else if (path === '/api/friend/decline') { p.incoming = false; }
+      else if (path === '/api/friend/remove') { p.isFriend = false; }
+      if (pageStack.includes('online-page')) renderOnlinePage();
+    }
     syncSocial();
+  } catch (e) { showToast('无法连接服务器。', true); }
+}
+// ===== 在线人数 / 在线玩家列表（名单只有登录账户能看到，访客只看到人数） =====
+function renderOnlineCount() {
+  const btn = $('online-count');
+  if (!btn) return;
+  const n = social.onlineTotal || 0;
+  btn.textContent = '在线 ' + n + ' 人';
+  btn.setAttribute('aria-label', '查看在线玩家，当前在线 ' + n + ' 人');
+}
+function openOnlinePage() { renderOnlinePage(); openSheet('online-page'); }
+function renderOnlinePage() {
+  const box = $('online-body');
+  if (!box) return;
+  const n = social.onlineTotal || 0;
+  if (!user.account) {
+    box.innerHTML = '<div class="subhead">在线 ' + n + ' 人</div>' +
+      '<div class="hint">登录账户后可以查看当前在线的昵称、真实姓名与班级，并一键添加好友。</div>' +
+      '<button type="button" class="btn primary wide" id="online-go-auth">注册 / 登录</button>';
+    const go = $('online-go-auth');
+    if (go) go.onclick = () => { closeSheet('online-page'); openSheet('auth-page'); };
+    return;
+  }
+  const people = social.onlinePeople || [];
+  const rows = people.map(p => {
+    const name = escapeHTML(p.nickname || '') + (p.realName ? ' <span class="online-real">' + escapeHTML(p.realName) + '</span>' : '');
+    const meta = [p.className ? escapeHTML(p.className) : '', escapeHTML(p.uid || '')].filter(Boolean).join(' · ');
+    let act = '';
+    if (p.isSelf) act = '<span class="tag">我</span>';
+    else if (p.isFriend) act = '<span class="tag">已是好友</span>';
+    else if (p.incoming) act = '<button type="button" class="btn primary online-accept" data-uid="' + escapeHTML(p.uid) + '">同意申请</button>';
+    else if (p.requested) act = '<span class="tag">已申请</span>';
+    else act = '<button type="button" class="btn primary online-add" data-uid="' + escapeHTML(p.uid) + '">加好友</button>';
+    return '<li class="friend-row online-row" data-uid="' + escapeHTML(p.uid) + '"><img src="' + avatarSrc(p.avatar) + '" alt=""><div class="friend-meta"><b>' + name + '</b><span class="online-meta">' + meta + '</span></div>' + act + '</li>';
+  }).join('');
+  box.innerHTML = '<div class="subhead">当前在线 ' + n + ' 人</div>' +
+    '<ul class="friend-list" id="online-list">' + (rows || '<li class="friend-empty">除了你，暂时没有其他人在线。</li>') + '</ul>';
+  box.querySelectorAll('.online-add').forEach(b => { b.onclick = () => addFriendFromOnline(b.dataset.uid); });
+  box.querySelectorAll('.online-accept').forEach(b => { b.onclick = () => acceptFriendReq(b.dataset.uid); });
+}
+async function addFriendFromOnline(uid) {
+  try {
+    const res = await api('/api/friend/request', { uid });
+    if (!res.ok) { showToast(res.error || '发送失败。', true); return; }
+    showToast(res.accepted ? '对方也申请过，已成为好友' : '好友申请已发送');
+    const p = social.onlinePeople.find(x => x.uid === uid);
+    if (p) { p.isFriend = !!res.accepted; p.requested = !res.accepted; p.incoming = false; }
+    const box = $('online-body');
+    if (box) renderOnlinePage();
+    if (pageStack.includes('friends-page')) renderSocial();
+    if (res.accepted) syncSocial();
   } catch (e) { showToast('无法连接服务器。', true); }
 }
 // 聊天内嵌在好友页里：点好友的「聊天」进入会话，返回即回到好友列表
@@ -452,7 +519,7 @@ function renderChatView(box, f) {
     '<div class="chat-msg' + (m.mine ? ' mine' : '') + '"><div class="chat-bubble">' + escapeHTML(m.text) + '</div></div>').join('')
     : '<div class="chat-empty">还没有消息。聊天记录不会被保存。</div>';
   box.innerHTML = '<div class="chat-view">' +
-    '<div class="chat-head"><button type="button" class="page-back" id="chat-back" aria-label="返回好友列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>返回列表</button><b>' + escapeHTML(f.nickname) + '</b><span class="chat-note">聊天记录不保存</span></div>' +
+    '<div class="chat-head"><button type="button" class="page-back" id="chat-back" aria-label="返回好友列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>返回列表</button><b>' + escapeHTML(f.nickname) + (f.realName ? ' <span class="chat-realname">' + escapeHTML(f.realName) + '</span>' : '') + '</b><span class="chat-note">聊天记录不保存</span></div>' +
     '<div class="chat-list" id="chat-list">' + rows + '</div>' +
     '<div class="chat-foot"><input class="field" id="chat-input" maxlength="300" placeholder="说点什么…（不保存）" autocomplete="off"><button type="button" class="btn primary" id="chat-send">发送</button></div>' +
     '</div>';
@@ -528,6 +595,14 @@ function handleSocialMessage(msg) {
       social.requests = Array.isArray(msg.requests) ? msg.requests : [];
       if (social.openChatUid && !friendByUid(social.openChatUid)) social.openChatUid = '';
       renderSocial();
+      if (pageStack.includes('online-page')) renderOnlinePage();
+      return true;
+    }
+    case 'onlinePeople': {
+      social.onlinePeople = Array.isArray(msg.people) ? msg.people : [];
+      social.onlineTotal = typeof msg.count === 'number' ? msg.count : social.onlinePeople.length;
+      renderOnlineCount();
+      if (pageStack.includes('online-page')) renderOnlinePage();
       return true;
     }
     case 'friendRequest': {
@@ -575,6 +650,8 @@ function handleSocialMessage(msg) {
   return false;
 }
 $('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
+if ($('online-count')) $('online-count').onclick = openOnlinePage;
+renderOnlineCount();
 updateAccountUI();
 if (user.token) api('/api/me').then(res => { if (res.ok && res.account) { setSession(user.token, res.account); syncSocial(); } else setSession('', null); }).catch(() => {});
 

@@ -437,6 +437,14 @@ body.mode-switch .shell,body.mode-switch .dock{filter:blur(12px) saturate(.9);tr
 .invite-bar .invite-text{font:600 12px var(--sans);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .invite-bar .btn{min-height:34px;padding:0 10px;font-size:12px}
 .invite-bar .btn.primary{color:#fff}
+.brand-online{display:inline-flex;align-items:center;align-self:flex-start;min-height:26px;margin-top:2px;padding:0;border:0;background:transparent;color:var(--me-ink);font:600 11px var(--sans);cursor:pointer;text-align:left}
+.brand-online:hover{text-decoration:underline}
+.brand-online:focus-visible{outline:2px solid var(--me);outline-offset:2px;border-radius:6px}
+.online-real{font:500 12px var(--sans);color:var(--ink-2);margin-left:4px}
+.online-meta{font:500 11px var(--num);color:var(--ink-3);letter-spacing:.03em;overflow-wrap:anywhere}
+.online-row .friend-meta b{white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip}
+.chat-realname{font:500 12px var(--sans);color:var(--ink-2);margin-left:4px}
+@supports (overflow-wrap:anywhere){.online-meta{word-break:break-word}}
 @media (max-width:420px){.friend-row .btn{padding:0 8px;font-size:11px}.invite-bar{top:calc(8px + env(safe-area-inset-top))}}
 @media (prefers-reduced-motion:reduce){.chat-view,.invite-bar{transition:none}}
 

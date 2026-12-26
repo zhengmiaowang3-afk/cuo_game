@@ -185,3 +185,49 @@ test('social: 实时聊天仅转发给好友、不保存历史；邀请校验在
   assert.ok(!raw.includes('第一句话'), 'chat text must not be persisted');
   aws.c.close(); anon.close();
 });
+
+test('online: 在线人数与在线玩家列表（真实姓名/班级/UID），访客只看到人数', async () => {
+  const srv = await startServer();
+  const a = await register(srv, 'oa@example.com', '甲5');
+  const b = await register(srv, 'ob@example.com', '乙5');
+  const upd = await post(srv, '/api/account', { nickname: '乙5', realName: '李四', className: '高二3班' }, b.token);
+  assert.equal(upd.body.ok, true, JSON.stringify(upd.body));
+  const aws = await hello(srv, a.token);
+  const bws = await hello(srv, b.token);
+  // A 收到在线名单：含 B 的真实姓名、班级与 UID，自己标记 isSelf
+  const list = await aws.c.waitFor(m => m.t === 'onlinePeople' && m.people.some(p => p.uid === b.uid));
+  assert.equal(list.count, 2);
+  const pb = list.people.find(p => p.uid === b.uid);
+  assert.equal(pb.nickname, '乙5');
+  assert.equal(pb.realName, '李四');
+  assert.equal(pb.className, '高二3班');
+  assert.equal(pb.isSelf, false);
+  assert.equal(pb.isFriend, false);
+  const pa = list.people.find(p => p.uid === a.uid);
+  assert.equal(pa.isSelf, true);
+  // 访客：只拿到人数，名单为空
+  const anon = client(srv.url); await anon.open;
+  anon.send({ t: 'hello', session: '' });
+  await anon.waitFor(m => m.t === 'social');
+  const guest = await anon.waitFor(m => m.t === 'onlinePeople');
+  assert.equal(guest.count, 2);
+  assert.deepEqual(guest.people, []);
+  assert.equal(guest.needLogin, true);
+  // 成为好友后在线列表的 isFriend 同步为 true
+  await post(srv, '/api/friend/request', { uid: b.uid }, a.token);
+  await post(srv, '/api/friend/accept', { uid: a.uid }, b.token);
+  const fr = await aws.c.waitFor(m => m.t === 'onlinePeople' && m.people.some(p => p.uid === b.uid && p.isFriend));
+  assert.equal(fr.people.find(p => p.uid === b.uid).isFriend, true);
+  // B 下线：人数减少且 B 不在名单
+  bws.c.close();
+  const after = await aws.c.waitFor(m => m.t === 'onlinePeople' && m.count === 1 && !m.people.some(p => p.uid === b.uid));
+  assert.equal(after.count, 1);
+  assert.deepEqual(after.people.map(p => p.uid), [a.uid]);
+  // 好友卡片带真实姓名与班级（供聊天标题与列表显示）
+  const search = await post(srv, '/api/friend/search', { uid: b.uid }, a.token);
+  assert.equal(search.body.user.realName, '李四');
+  assert.equal(search.body.user.className, '高二3班');
+  assert.equal(search.body.user.isFriend, true);
+  aws.c.close(); anon.close();
+});
+
