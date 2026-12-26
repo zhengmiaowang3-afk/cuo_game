@@ -2,8 +2,9 @@ import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTe
 import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
-const APP_VERSION = '1.4.5';
+const APP_VERSION = '1.4.6';
 const UPDATES = [
+  ['v1.4.6', '搓团界面调整 —— 修复搓团计时器闪烁；己方与对手卡片缩小，卡面改为左侧头像、右上名字、右下气量，单人 / 多人搓团同步；选目标点击更顺手。'],
   ['v1.4.5', '搓团体验修复 —— 搓团 AI 不再反复小波对撞清零；目标选择改为左己方、右敌方并从上到下排列；计时器改为 00:00 大字并增加行动提示；单机与联机模式切换动画与信息页一致。'],
   ['v1.4.4', '新增「搓团」团队玩法（经典 1v1 与搓团切换；AI 对战每方 1–6 人，联机每队最多 6 人、可自由换队）；每回合前 10 秒选目标、后 5 秒选技能；搓团 AI 全部使用搓区 AI 并支持集火/防具/偷剁协作；信息、账户、登录改为独立页面并加入高斯模糊过渡；每次新版本全屏显示更新公告（可确认或不再显示）。'],
   ['v1.4.3', '规则与 AI 更新 —— 「偷」改为趁对方攒气时偷到自己 +2 气、对方本次 +0 气；AI 按新规则调整偷/反偷/攒气权重。'],
@@ -974,18 +975,22 @@ function renderTeamBoard(g, profiles) {
       const isMe = id === myId;
       const enemy = !mine;
       const alive = u ? u.alive : true;
+      const qi = u ? u.qi : 0;
       const canPick = enemy && alive && stage === 'target' && !(g && g.over) && (onlineOn
         ? online.phase === 'playing' && !online.pendingMe && canTarget(id)
         : team.active && !team.myTarget && canTarget(id));
       const chosen = selectedTarget === id;
-      const targetOf = revealed ? revealed[id] : null;
-      const mark = targetOf ? '<div class="team-unit-mark">目标：' + escapeHTML(teamIdName(targetOf, profiles)) + '</div>' : (lobby ? '' : '<div class="team-unit-mark">' + (stage === 'target' ? ((onlineOn ? online.yourPending : team.myTarget) && isMe ? '已选目标' : (enemy ? (canPick ? '点我选为目标' : '') : '')) : (id === myId ? '已选技能' : '')) + '</div>');
-      const cls = 'team-unit' + (alive ? '' : ' unit-dead') + (isMe ? ' unit-me' : '') + (canPick ? ' unit-targetable' : '') + (chosen ? ' unit-chosen' : '');
-      return '<div class="' + cls + '" data-unit="' + id + '" role="button" tabindex="0">' +
-        '<div class="team-unit-top"><img src="' + avatarSrc(prof.avatar) + '" alt=""><b>' + escapeHTML(prof.nickname || p.name || id) + '</b>' + (isMe ? '<span class="tag">我</span>' : '') + '</div>' +
-        '<div class="team-unit-meta"><span class="qi-mini">' + (u ? u.qi : 0) + ' 气</span><span class="dots">' + dotsHTML(u ? u.qi : 0) + '</span></div>' +
-        '<div class="team-unit-status' + ((!alive || (u && (g.round <= u.ban || g.round <= (u.defBan || 0)))) ? ' warn' : '') + '">' + escapeHTML(teamStatusText(u, g || { round: 1 })) + '</div>' +
-        mark + '</div>';
+      const banned = !!(u && g && (g.round <= u.ban || g.round <= (u.defBan || 0)));
+      const statusText = alive ? (banned ? teamStatusText(u, g || { round: 1 }) : '') : '已阵亡';
+      const name = prof.nickname || p.name || id;
+      const label = name + '，' + qi + ' 气' + (statusText ? '，' + statusText : '') + (canPick ? '，点击选为目标' : '');
+      const cls = 'team-unit' + (alive ? '' : ' unit-dead') + (isMe ? ' unit-me' : '') + (canPick ? ' unit-targetable' : '') + (chosen ? ' unit-chosen' : '') + (banned ? ' unit-warn' : '');
+      return '<div class="' + cls + '" data-unit="' + id + '" role="button" tabindex="0" aria-label="' + escapeHTML(label) + '" title="' + escapeHTML(label) + '">' +
+        '<img class="team-unit-avatar" src="' + avatarSrc(prof.avatar) + '" alt="">' +
+        '<div class="team-unit-body">' +
+          '<div class="team-unit-name"><b>' + escapeHTML(name) + '</b>' + (isMe ? '<span class="tag">我</span>' : '') + '</div>' +
+          '<div class="team-unit-qi"><span class="qi-mini">' + qi + ' 气</span><span class="dots">' + dotsHTML(qi) + '</span></div>' +
+        '</div></div>';
     }).join('');
     parts.push('<div class="team-side ' + (mine ? 'side-mine' : 'side-foe') + '"><div class="team-side-head"><span>' + (mine ? '我方 · ' + side + ' 队' : '敌方 · ' + side + ' 队') + '</span><span>' + ids.length + ' 人</span></div><div class="team-units">' + cards + '</div></div>');
   }
@@ -1062,6 +1067,8 @@ let teamTicker = null;
 function updateTeamTimerUI() {
   if (online.mode === 'online' || !team.active || !team.deadline) {
     if (teamTicker) { clearInterval(teamTicker); teamTicker = null; }
+    const el = $('timer');
+    if (el && online.mode !== 'online' && team.singleOn) { el.hidden = true; el.classList.remove('low'); }
     return;
   }
   if (!teamTicker) teamTicker = setInterval(() => {
@@ -1407,6 +1414,8 @@ function resetTimer(ms) {
   updateTimerUI();
 }
 function updateTimerUI() {
+  // 单机搓团的读秒由 updateTeamTimerUI 独立管理，避免两个计时器互相隐藏/显示导致闪烁
+  if (online.mode !== 'online' && team.singleOn) return;
   const el = $('timer');
   const show = online.mode === 'online' && online.active && online.phase === 'playing' && (online.kind === 'team' || (!!online.opponent && online.opponent.connected)) && !online.paused;
   el.hidden = !show;
@@ -1585,6 +1594,7 @@ $('single-duel-tab').onclick = () => {
   if (online.mode !== 'single') switchMode('single');
   const wasTeam = team.singleOn;
   team.singleOn = false; team.active = false; team.deadline = null; stopTeamAuto();
+  updateTeamTimerUI(); updateTimerUI();
   syncModeTabs();
   if (wasTeam) pageSwitchBlur();
   fresh();

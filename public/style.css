@@ -336,28 +336,33 @@ body.mode-switch .shell,body.mode-switch .dock{filter:blur(12px) saturate(.9);tr
 .team-size-label .field{min-height:36px;padding:0 10px}
 
 /* ===== 搓团面板 ===== */
-.team-board{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}
+.team-board{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:start}
 .team-board[hidden]{display:none}
-.team-side{border-radius:14px;border:1px solid var(--line);background:var(--panel);padding:10px}
+.team-side{border-radius:11px;border:1px solid var(--line);background:var(--panel);padding:6px}
 .team-side.side-mine{border-color:var(--me);box-shadow:0 0 0 2px var(--me-soft)}
-.team-side-head{display:flex;align-items:center;justify-content:space-between;font:700 12px var(--num);letter-spacing:.1em;color:var(--ink-3);margin-bottom:8px}
-.team-units{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
-.team-unit{position:relative;display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:12px;border:1px solid var(--line);background:var(--surface-2);transition:border-color .18s,opacity .18s,transform .15s}
-.team-unit.unit-dead{opacity:.42;filter:grayscale(.7)}
+.team-side-head{display:flex;align-items:center;justify-content:space-between;font:700 10px var(--num);letter-spacing:.06em;color:var(--ink-3);margin-bottom:5px}
+.team-units{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.team-unit{position:relative;display:flex;align-items:center;gap:5px;padding:3px 5px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);min-height:34px;width:100%;transition:border-color .18s,opacity .18s,transform .15s}
+.team-unit.unit-dead{opacity:.4;filter:grayscale(.75)}
 .team-unit.unit-me{border-color:var(--me)}
-.team-unit.unit-targetable{cursor:pointer}
-.team-unit.unit-targetable:hover{border-color:var(--foe);transform:translateY(-1px)}
+.team-unit.unit-warn{border-color:var(--warn)}
+.team-unit.unit-targetable{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.team-unit.unit-targetable:hover,.team-unit.unit-targetable:active{border-color:var(--foe);transform:translateY(-1px)}
+.team-unit.unit-targetable:focus-visible{outline:2px solid var(--foe);outline-offset:1px}
 .team-unit.unit-chosen{border-color:var(--foe);box-shadow:0 0 0 2px var(--foe-soft)}
-.team-unit-top{display:flex;align-items:center;gap:7px;min-width:0}
-.team-unit-top img{width:28px;height:28px;border-radius:9px;object-fit:cover;flex:none;border:1px solid var(--line)}
-.team-unit-top b{font:650 12px var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.team-unit-top .tag{flex:none;font-size:9px;padding:2px 6px}
-.team-unit-meta{display:flex;align-items:center;justify-content:space-between;font:600 11px var(--num);color:var(--ink-2)}
-.team-unit .dots{display:flex;gap:3px}
-.team-unit .dot{width:6px;height:6px}
-.team-unit-status{font-size:10px;color:var(--ink-3);min-height:14px}
-.team-unit-status.warn{color:var(--warn)}
-.team-unit-mark{font-size:10px;font-weight:700;color:var(--me-ink)}
+.team-unit.unit-chosen::after{content:'✓';position:absolute;top:-6px;right:-6px;display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--foe);color:var(--bg);font:700 10px/1 var(--num)}
+.team-unit-avatar{width:26px;height:26px;border-radius:7px;object-fit:cover;flex:none;border:1px solid var(--line);pointer-events:none}
+.team-unit-body{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:1px;flex:1;min-width:0;pointer-events:none}
+.team-unit-name{display:flex;align-items:center;justify-content:flex-end;gap:3px;min-width:0;max-width:100%}
+.team-unit-name b{font:650 11px var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2}
+.team-unit-name .tag{flex:none;font-size:8px;padding:1px 4px;line-height:1.4}
+.team-unit-qi{display:flex;align-items:center;justify-content:flex-end;gap:4px;font:600 10px var(--num);color:var(--ink-2);line-height:1.15}
+.team-unit-qi .dots{display:flex;gap:2px}
+.team-unit-qi .dot{width:3px;height:3px;border-radius:2px}
+.team-side.side-mine .dot.on{background:var(--me)}
+.team-side.side-foe .dot.on{background:var(--foe)}
+.team-unit-status{display:none}
+.team-unit-mark{display:none}
 .team-target-hint{font-size:10px;color:var(--foe-ink);font-weight:700}
 .team-lobby-list{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
 .team-lobby-col{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--surface-2)}
