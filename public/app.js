@@ -3,8 +3,9 @@ import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
-const APP_VERSION = '1.5.5';
+const APP_VERSION = '1.5.6';
 const UPDATES = [
+  ['v1.5.6', '开屏警示 —— 打开页面时显示 5 秒警示卡片（红色边框与三角感叹号）：不要在学校玩、不要让我背锅、不要向外人宣传；5 秒后自动消失，不能手动关闭。'],
   ['v1.5.5', '排行榜与玩家主页 —— 标题下方新增「排行榜」，分 AI 榜和联机榜（按获胜次数排名），显示名次、昵称、真实姓名、班级、UID 与胜率，并可直接加好友；点击任意头像可查看对方主页（AI/联机游玩场次、胜利场次与胜率）。'],
   ['v1.5.4', '在线玩家 —— 标题下方显示当前在线人数，点开可查看全部在线玩家的昵称、真实姓名、班级与 UID，并一键加好友（需对方同意）；聊天页在好友昵称后显示真实姓名；访客只能看到人数，完整名单仅登录账户可见。'],
   ['v1.5.3', '好友入口与聊天整合 —— 底栏新增「好友」入口（五个按钮），移除顶栏的好友按钮；聊天不再弹出独立浮窗，点好友「聊天」直接进入好友页内的会话视图（可返回列表），聊天记录依旧不保存。'],
@@ -189,6 +190,15 @@ $('update-ignore').onclick = () => {
 $('update-screen').addEventListener('click', e => { if (e.target === $('update-screen')) hideUpdateScreen(); });
 $('show-update-btn').onclick = () => showUpdateScreen();
 if (readUpdateHidden() !== APP_VERSION) showUpdateScreen();
+// ===== 开屏警示卡片：显示 5 秒后自动消失，无法手动关闭 =====
+{
+  const notice = $('notice-screen');
+  if (notice) {
+    notice.hidden = false;
+    const t = setTimeout(() => { notice.hidden = true; }, 5000);
+    t.unref?.();
+  }
+}
 function showToast(text, bad) {
   const el = $('toast');
   el.textContent = text || '';

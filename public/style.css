@@ -329,6 +329,18 @@ body.mode-switch .shell,body.mode-switch .dock{filter:blur(12px) saturate(.9);tr
 .update-panel-foot{display:flex;gap:10px;padding:14px 22px calc(16px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
 .update-panel-foot button{flex:1}
 
+/* ===== 开屏警示卡片（5 秒自动消失，无法手动关闭） ===== */
+.notice-screen{position:fixed;inset:0;z-index:500;display:flex;align-items:center;justify-content:center;padding:20px;
+  background:rgba(8,10,15,.62);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.notice-screen[hidden]{display:none}
+.notice-card{width:100%;max-width:480px;padding:34px 24px 38px;border-radius:22px;border:2px solid var(--bad);
+  background:var(--panel);color:var(--ink);box-shadow:0 24px 64px rgba(0,0,0,.55);
+  display:flex;flex-direction:column;align-items:center;gap:22px;text-align:center;
+  animation:updateIn .3s cubic-bezier(.2,0,0,1)}
+.notice-icon{width:66px;height:66px;color:var(--bad)}
+.notice-lines{display:flex;flex-direction:column;gap:12px}
+.notice-lines p{margin:0;font:800 clamp(22px,6.5vw,32px)/1.35 var(--sans);letter-spacing:.02em;color:var(--ink);overflow-wrap:anywhere}
+
 /* ===== 玩法选择与人数 ===== */
 .mode-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .seg{display:inline-flex;padding:3px;gap:3px;border-radius:12px;border:1px solid var(--line);background:var(--surface-2)}
