@@ -454,6 +454,7 @@ body.mode-switch .shell,body.mode-switch .dock{filter:blur(12px) saturate(.9);tr
 .profile-stat{display:flex;flex-direction:column;align-items:center;gap:2px;padding:12px 6px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
 .profile-stat b{font:700 20px/1.2 var(--num);color:var(--me-ink)}
 .profile-stat span{font:500 11px var(--sans);color:var(--ink-3);text-align:center}
+.profile-stat:last-child:nth-child(3n+1){grid-column:1/-1}
 @media (max-width:420px){.friend-row .btn{padding:0 8px;font-size:11px}.invite-bar{top:calc(8px + env(safe-area-inset-top))}.profile-stats{grid-template-columns:repeat(3,1fr);gap:6px}.profile-stat b{font-size:17px}.profile-stat span{font-size:10px}.rank-num{min-width:20px;font-size:13px}.brand-links{gap:10px}}
 @media (prefers-reduced-motion:reduce){.chat-view,.invite-bar{transition:none}}
 

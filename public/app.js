@@ -3,8 +3,9 @@ import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
-const APP_VERSION = '1.5.5';
+const APP_VERSION = '1.5.6';
 const UPDATES = [
+  ['v1.5.6', '在线时间榜 —— 排行榜新增「在线时间榜」，与 AI 榜、联机榜合并在一起，按累计在线时长排名（在线中实时累计，断线自动保存）；玩家主页同步显示累计在线时间。'],
   ['v1.5.5', '排行榜与玩家主页 —— 标题下方新增「排行榜」，分 AI 榜和联机榜（按获胜次数排名），显示名次、昵称、真实姓名、班级、UID 与胜率，并可直接加好友；点击任意头像可查看对方主页（AI/联机游玩场次、胜利场次与胜率）。'],
   ['v1.5.4', '在线玩家 —— 标题下方显示当前在线人数，点开可查看全部在线玩家的昵称、真实姓名、班级与 UID，并一键加好友（需对方同意）；聊天页在好友昵称后显示真实姓名；访客只能看到人数，完整名单仅登录账户可见。'],
   ['v1.5.3', '好友入口与聊天整合 —— 底栏新增「好友」入口（五个按钮），移除顶栏的好友按钮；聊天不再弹出独立浮窗，点好友「聊天」直接进入好友页内的会话视图（可返回列表），聊天记录依旧不保存。'],
@@ -38,7 +39,7 @@ const social = {
   onlinePeople: [], onlineTotal: 0, profileUid: '',
 };
 // 排行榜缓存（AI 榜 / 联机榜），打开页面时拉取最新数据
-const rank = { kind: 'ai', lists: { ai: null, online: null }, loading: false, error: '' };
+const rank = { kind: 'ai', lists: { ai: null, online: null, time: null }, loading: false, error: '' };
 
 // ===== 账号系统 =====
 const DEFAULT_AVATAR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#dbe5e3"/><circle cx="32" cy="24" r="11" fill="#0f7f78"/><path d="M12 58c2-12 10-18 20-18s18 6 20 18z" fill="#0f7f78"/></svg>';
@@ -461,7 +462,7 @@ async function friendAction(path, uid, okText) {
       if (pageStack.includes('online-page')) renderOnlinePage();
     }
     // 同步排行榜里的好友状态
-    for (const k of ['ai', 'online']) {
+    for (const k of ['ai', 'online', 'time']) {
       const list = rank.lists[k];
       if (!list) continue;
       for (const r of list) {
@@ -538,7 +539,7 @@ function relationAction(p, addClass, acceptClass) {
   return '<button type="button" class="btn primary ' + (addClass || 'rank-add') + '" data-uid="' + escapeHTML(p.uid) + '">加好友</button>';
 }
 function openRankPage(kind) {
-  if (kind === 'ai' || kind === 'online') rank.kind = kind;
+  if (kind === 'ai' || kind === 'online' || kind === 'time') rank.kind = kind;
   renderRankPage();
   openSheet('rank-page');
   if (rank.lists[rank.kind]) renderRankPage();
@@ -559,11 +560,14 @@ function renderRankPage() {
   const box = $('rank-body');
   if (!box) return;
   const kind = rank.kind;
-  const tabAi = $('rank-tab-ai'), tabOn = $('rank-tab-online');
+  const tabAi = $('rank-tab-ai'), tabOn = $('rank-tab-online'), tabTime = $('rank-tab-time');
   if (tabAi) tabAi.setAttribute('aria-selected', String(kind === 'ai'));
   if (tabOn) tabOn.setAttribute('aria-selected', String(kind === 'online'));
+  if (tabTime) tabTime.setAttribute('aria-selected', String(kind === 'time'));
   const hint = $('rank-hint');
-  if (hint) hint.textContent = (kind === 'ai' ? 'AI 榜' : '联机榜') + '按获胜次数排名，同胜场按胜率、场次排序。';
+  if (hint) hint.textContent = kind === 'time'
+    ? '在线时间榜按累计在线时长排名（在线中会实时累计）。'
+    : (kind === 'ai' ? 'AI 榜' : '联机榜') + '按获胜次数排名，同胜场按胜率、场次排序。';
   const rows = rank.lists[kind];
   if (!rows) {
     box.innerHTML = '<div class="hint">' + (rank.loading ? '排行榜加载中…' : (rank.error || '暂无数据。')) + '</div>' +
@@ -573,21 +577,35 @@ function renderRankPage() {
   }
   if (rank.error) rank.error = '';
   const html = rows.map(p => {
-    const played = kind === 'ai' ? p.stats.aiPlayed : p.stats.onlinePlayed;
-    const wins = kind === 'ai' ? p.stats.aiWins : p.stats.onlineWins;
-    const rate = kind === 'ai' ? p.stats.aiWinRate : p.stats.onlineWinRate;
     const name = escapeHTML(p.nickname || '') + (p.realName ? ' <span class="online-real">' + escapeHTML(p.realName) + '</span>' : '');
     const meta = [p.className ? escapeHTML(p.className) : '', escapeHTML(p.uid || '')].filter(Boolean).join(' · ');
+    let line = '';
+    if (kind === 'time') {
+      line = '在线 ' + fmtOnlineTime(p.stats.onlineSeconds || 0) + (p.online ? ' · 当前在线' : '');
+    } else {
+      const played = kind === 'ai' ? p.stats.aiPlayed : p.stats.onlinePlayed;
+      const wins = kind === 'ai' ? p.stats.aiWins : p.stats.onlineWins;
+      const rate = kind === 'ai' ? p.stats.aiWinRate : p.stats.onlineWinRate;
+      line = wins + ' 胜 · ' + played + ' 场 · 胜率 ' + rate + '%';
+    }
     return '<li class="friend-row rank-row" data-uid="' + escapeHTML(p.uid) + '">' +
       '<span class="rank-num">' + p.rank + '</span>' +
       '<img class="profile-link" data-profile-uid="' + escapeHTML(p.uid) + '" src="' + avatarSrc(p.avatar) + '" alt="">' +
       '<div class="friend-meta"><b>' + name + '</b><span class="online-meta">' + meta + '</span>' +
-      '<span class="online-meta rank-rate">' + wins + ' 胜 · ' + played + ' 场 · 胜率 ' + rate + '%</span></div>' +
+      '<span class="online-meta rank-rate">' + line + '</span></div>' +
       relationAction(p, 'rank-add', 'rank-accept') + '</li>';
   }).join('');
   box.innerHTML = '<ul class="friend-list" id="rank-list">' + (html || '<li class="friend-empty">还没有玩家，快去注册第一个吧。</li>') + '</ul>';
   box.querySelectorAll('.rank-add').forEach(b => { b.onclick = () => friendAction('/api/friend/request', b.dataset.uid, '好友申请已发送', true); });
   box.querySelectorAll('.rank-accept').forEach(b => { b.onclick = () => acceptFriendReq(b.dataset.uid); });
+}
+// 在线时长格式：<1 分钟按秒、<1 小时按分、否则 时:分
+function fmtOnlineTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return s + ' 秒';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h + ' 小时 ' + m + ' 分';
 }
 // 对方主页：头像、昵称、真实姓名、班级、称号、UID 与 AI / 联机场次、胜场、胜率
 function openProfile(uid) {
@@ -635,6 +653,7 @@ function renderProfile(p) {
       '<div class="profile-stat"><b>' + s.onlinePlayed + '</b><span>联机游玩场次</span></div>' +
       '<div class="profile-stat"><b>' + s.onlineWins + '</b><span>联机胜利场次</span></div>' +
       '<div class="profile-stat"><b>' + s.onlineWinRate + '%</b><span>联机胜率</span></div>' +
+      '<div class="profile-stat"><b>' + fmtOnlineTime(s.onlineSeconds || 0) + '</b><span>累计在线时间</span></div>' +
     '</div>';
   box.querySelectorAll('.profile-add').forEach(b => { b.onclick = async () => { await friendAction('/api/friend/request', b.dataset.uid, '好友申请已发送'); loadProfile(p.uid); }; });
   box.querySelectorAll('.profile-accept').forEach(b => { b.onclick = async () => { await acceptFriendReq(b.dataset.uid); loadProfile(p.uid); }; });
@@ -791,6 +810,7 @@ if ($('online-count')) $('online-count').onclick = openOnlinePage;
 if ($('rank-open')) $('rank-open').onclick = () => openRankPage('ai');
 if ($('rank-tab-ai')) $('rank-tab-ai').onclick = () => { rank.kind = 'ai'; rank.error = ''; renderRankPage(); loadLeaderboard('ai'); };
 if ($('rank-tab-online')) $('rank-tab-online').onclick = () => { rank.kind = 'online'; rank.error = ''; renderRankPage(); loadLeaderboard('online'); };
+if ($('rank-tab-time')) $('rank-tab-time').onclick = () => { rank.kind = 'time'; rank.error = ''; renderRankPage(); loadLeaderboard('time'); };
 renderOnlineCount();
 updateAccountUI();
 if (user.token) api('/api/me').then(res => { if (res.ok && res.account) { setSession(user.token, res.account); syncSocial(); } else setSession('', null); }).catch(() => {});
