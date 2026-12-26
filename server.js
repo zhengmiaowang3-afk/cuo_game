@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MOVES, canUse, newGame, resolveRound } from './public/rules.js';
+import { MOVES, ORDER, ATTACKS, canUse, newGame, resolveRound, TEAM_MAX, newTeamGame, canUseTeam, teamTargets, applyTeamRound } from './public/rules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -12,6 +12,8 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 const DATA_FILE = path.join(DATA_DIR, 'users.json');
 const PORT = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : 3000;
 const ROUND_MS = Number(process.env.ROUND_MS) || 10000;
+const TARGET_MS = Number(process.env.TARGET_MS) || 10000;
+const SKILL_MS = Number(process.env.SKILL_MS) || 5000;
 const RECONNECT_MS = Number(process.env.RECONNECT_MS) || 120000;
 const ROOM_IDLE_MS = Number(process.env.ROOM_IDLE_MS) || 30 * 60 * 1000;
 const MAX_HISTORY = 300;
@@ -393,6 +395,11 @@ function seatProfile(seat) {
 const touch = room => { room.lastActivity = Date.now(); };
 const other = key => (key === 'p' ? 'a' : 'p');
 const bothConnected = room => !!(room.seats.p?.ws && room.seats.a?.ws);
+const allConnected = room => {
+  if (room.kind !== 'team') return bothConnected(room);
+  const seats = Object.values(room.seats).filter(Boolean);
+  return seats.length > 0 && seats.every(s => !!s.ws);
+};
 
 function remainingMs(room) {
   if (room.deadline != null) return Math.max(0, room.deadline - Date.now());
@@ -402,6 +409,7 @@ function send(ws, obj) {
   if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(obj)); } catch {} }
 }
 function view(room, key) {
+  if (room.kind === 'team') return teamView(room, key);
   const opp = room.seats[other(key)];
   return {
     t: 'room', code: room.code, seat: key, token: room.seats[key].token, name: room.seats[key].nickname,
@@ -416,15 +424,16 @@ function view(room, key) {
   };
 }
 function broadcastView(room) {
-  for (const key of ['p', 'a']) {
+  for (const key of Object.keys(room.seats)) {
     const ws = room.seats[key]?.ws;
     if (ws) send(ws, view(room, key));
   }
 }
 function broadcast(room, msg) {
-  for (const key of ['p', 'a']) {
+  for (const key of Object.keys(room.seats)) {
+    if (msg && msg.except && msg.except === key) continue;
     const ws = room.seats[key]?.ws;
-    if (ws) send(ws, msg);
+    if (ws) send(ws, msg.except ? { ...msg, except: undefined } : msg);
   }
 }
 function clearRoundTimer(room) {
@@ -440,9 +449,10 @@ function stopRoundTimer(room) {
   room.remaining = null;
 }
 function startRoundTimer(room) {
-  if (room.phase !== 'playing' || !bothConnected(room) || room.timer) return;
+  if (room.phase !== 'playing' || !allConnected(room) || room.timer) return;
   if (room.deadline != null) return;
-  const ms = room.remaining != null ? room.remaining : ROUND_MS;
+  const base = room.kind === 'team' ? (room.stage === 'skill' ? SKILL_MS : TARGET_MS) : ROUND_MS;
+  const ms = room.remaining != null ? room.remaining : base;
   room.remaining = null;
   const delay = Math.max(0, ms);
   room.deadline = Date.now() + delay;
@@ -454,7 +464,7 @@ function pushHistory(room, entry) {
 }
 function deleteRoom(room) {
   stopRoundTimer(room);
-  for (const key of ['p', 'a']) {
+  for (const key of Object.keys(room.seats)) {
     if (room.disconnectTimers[key]) { clearTimeout(room.disconnectTimers[key]); room.disconnectTimers[key] = null; }
     const ws = room.seats[key]?.ws;
     if (ws) { ws.meta = null; send(ws, { t: 'closed', message: '房间已关闭。' }); }
@@ -507,6 +517,7 @@ function applyMoves(room) {
 }
 
 function onRoundTimeout(room) {
+  if (room.kind === 'team') { onTeamTimeout(room); return; }
   room.timer = null;
   room.deadline = null;
   room.remaining = null;
@@ -575,6 +586,7 @@ function onDisconnectTimeout(room, key) {
 }
 
 function handleGone(ws, { immediate = false } = {}) {
+  if (ws.meta && ws.meta.room && ws.meta.room.kind === 'team') { handleTeamGone(ws, { immediate }); return; }
   const meta = ws.meta;
   if (!meta) return;
   ws.meta = null;
@@ -608,9 +620,11 @@ function seatInfo(msg, fallback) {
 }
 
 function handleCreate(ws, msg) {
+  if (msg.kind === 'team') { handleTeamCreate(ws, msg); return; }
   handleGone(ws, { immediate: true });
   const code = newCode();
   const room = {
+    kind: 'duel',
     code, seats: { p: null, a: null }, game: newGame(), history: [],
     pending: { p: null, a: null }, again: { p: false, a: false },
     phase: 'waiting', timer: null, deadline: null, remaining: null,
@@ -653,6 +667,7 @@ function handleResume(ws, msg) {
   const code = String(msg.code || '').trim().toUpperCase();
   const room = rooms.get(code);
   if (!room) { send(ws, { t: 'error', code: 'ROOM_NOT_FOUND', message: '房间已过期或不存在，请重新创建。' }); return; }
+  if (room.kind === 'team') { handleTeamResume(ws, msg, room); return; }
   const token = String(msg.token || '');
   const seatKey = ['p', 'a'].find(k => room.seats[k] && room.seats[k].token === token);
   if (!seatKey) { send(ws, { t: 'error', code: 'SEAT_GONE', message: '座位已失效，请重新加入房间。' }); return; }
@@ -735,6 +750,353 @@ function handleAgain(ws) {
   }
 }
 
+// ===== 搓团（团队对战）房间 =====
+
+const TEAM_SEAT_IDS = ['A1','A2','A3','A4','A5','A6','B1','B2','B3','B4','B5','B6'];
+const teamSideOf = seat => seat[0];
+const teamEnemySide = side => (side === 'A' ? 'B' : 'A');
+const teamAliveSeats = room => Object.keys(room.seats).filter(k => room.seats[k] && room.game?.units?.[k]?.alive);
+const teamSeatsOfSide = (room, side) => Object.keys(room.seats).filter(k => room.seats[k] && teamSideOf(k) === side);
+
+function teamView(room, key) {
+  const seat = room.seats[key];
+  const lobby = room.phase === 'lobby';
+  const units = [];
+  if (lobby) {
+    for (const id of TEAM_SEAT_IDS) {
+      const s = room.seats[id];
+      if (s) units.push({ id, side: teamSideOf(id), alive: true, qi: 0, ban: 0, defBan: 0, connected: !!s.ws, name: s.nickname, profile: seatProfile(s) });
+    }
+  } else {
+    for (const id of TEAM_SEAT_IDS) {
+      const s = room.seats[id], u = room.game.units[id];
+      if (s && u) units.push({ id, side: u.side, alive: u.alive, qi: u.qi, ban: u.ban, defBan: u.defBan, connected: !!s.ws, name: s.nickname, profile: seatProfile(s) });
+    }
+  }
+  const reveal = room.phase === 'over' || room.stage === 'skill';
+  return {
+    t: 'room', kind: 'team', code: room.code, seat: key, token: seat.token, name: seat.nickname,
+    me: seatProfile(seat), side: teamSideOf(key), host: room.host,
+    game: room.game,
+    phase: room.phase, stage: room.stage, lobby,
+    units,
+    targets: reveal ? { ...room.targets } : null,
+    yourTarget: (room.pendingTargets && room.pendingTargets[key]) || null,
+    yourPending: room.stage === 'target' || lobby ? !!(room.pendingTargets && room.pendingTargets[key]) : !!(room.pendingMoves && room.pendingMoves[key]),
+    targetCount: Object.keys(room.pendingTargets || {}).length, moveCount: Object.keys(room.pendingMoves || {}).length,
+    msLeft: remainingMs(room), roundMs: room.stage === 'skill' ? SKILL_MS : TARGET_MS, stageMs: room.stage === 'skill' ? SKILL_MS : TARGET_MS,
+    history: room.history,
+    again: { you: !!room.again[key], count: Object.keys(room.again).length, total: Object.keys(room.seats).length },
+    paused: room.phase === 'playing' && !allConnected(room),
+    maxTeam: TEAM_MAX,
+  };
+}
+
+function handleTeamCreate(ws, msg) {
+  handleGone(ws, { immediate: true });
+  const code = newCode();
+  const seat = 'A1';
+  const room = {
+    kind: 'team', code, seats: {}, game: null, history: [],
+    pendingTargets: {}, pendingMoves: {}, targets: {}, again: {},
+    phase: 'lobby', stage: 'target', host: seat,
+    timer: null, deadline: null, remaining: null, disconnectTimers: {},
+    lastActivity: Date.now(),
+  };
+  room.seats[seat] = { token: newToken(), ws, ...seatInfo(msg, '玩家') };
+  ws.meta = { room, seat };
+  rooms.set(code, room);
+  send(ws, teamView(room, seat));
+}
+
+function handleTeamJoin(ws, msg, room) {
+  handleGone(ws, { immediate: true });
+  if (room.phase !== 'lobby') { send(ws, { t: 'error', code: 'ROOM_STARTED', message: '房间已开始对局，无法加入。' }); return; }
+  const counts = { A: teamSeatsOfSide(room, 'A').length, B: teamSeatsOfSide(room, 'B').length };
+  let side = (msg.side === 'A' || msg.side === 'B') ? msg.side : (counts.A <= counts.B ? 'A' : 'B');
+  const freeSeat = side => TEAM_SEAT_IDS.find(id => teamSideOf(id) === side && !room.seats[id]);
+  if (!freeSeat(side)) side = teamEnemySide(side);
+  const seat = freeSeat(side);
+  if (!seat) { send(ws, { t: 'error', code: 'ROOM_FULL', message: '房间已满（每队最多 6 人）。' }); return; }
+  const info = seatInfo(msg, '玩家');
+  room.seats[seat] = { token: newToken(), ws, ...info };
+  ws.meta = { room, seat };
+  touch(room);
+  broadcast(room, { t: 'notice', message: info.nickname + ' 加入 ' + side + ' 队', except: seat });
+  broadcastView(room);
+}
+
+function handleTeamSwitch(ws, msg) {
+  const meta = ws.meta; if (!meta || meta.room.kind !== 'team') return;
+  const { room, seat } = meta;
+  const fail = (code, message) => { send(ws, { t: 'error', code, message }); send(ws, teamView(room, seat)); };
+  if (room.seats[seat]?.ws !== ws) { fail('NOT_IN_ROOM', '你不在房间中。'); return; }
+  if (room.phase !== 'lobby') { fail('NOT_LOBBY', '对局已开始，不能换队。'); return; }
+  const side = msg.side;
+  if (side !== 'A' && side !== 'B') { fail('BAD_SIDE', '无效的队伍。'); return; }
+  if (teamSideOf(seat) === side) { send(ws, teamView(room, seat)); return; }
+  const target = TEAM_SEAT_IDS.find(id => teamSideOf(id) === side && !room.seats[id]);
+  if (!target) { fail('SIDE_FULL', '该队已满（6 人）。'); return; }
+  const s = room.seats[seat];
+  if (room.disconnectTimers[seat]) { clearTimeout(room.disconnectTimers[seat]); room.disconnectTimers[seat] = null; }
+  delete room.seats[seat]; room.seats[target] = s;
+  if (room.host === seat) room.host = target;
+  ws.meta = { room, seat: target };
+  touch(room);
+  broadcastView(room);
+}
+
+function handleTeamStart(ws, msg) {
+  const meta = ws.meta; if (!meta || meta.room.kind !== 'team') return;
+  const { room, seat } = meta;
+  const fail = (code, message) => send(ws, { t: 'error', code, message });
+  if (room.seats[seat]?.ws !== ws) { fail('NOT_IN_ROOM', '你不在房间中。'); return; }
+  if (room.phase !== 'lobby') { fail('NOT_LOBBY', '对局已经开始。'); return; }
+  if (room.host !== seat) { fail('NOT_HOST', '只有房主可以开始对局。'); return; }
+  const a = teamSeatsOfSide(room, 'A'), b = teamSeatsOfSide(room, 'B');
+  if (!a.length || !b.length) { fail('NEED_OPPONENT', '对方至少需要 1 人才能开始。'); return; }
+  if (!allConnected(room)) { fail('NOT_CONNECTED', '有玩家掉线，等待重连后再开始。'); return; }
+  startTeamGame(room);
+}
+
+function startTeamGame(room) {
+  const a = teamSeatsOfSide(room, 'A').sort(), b = teamSeatsOfSide(room, 'B').sort();
+  room.game = newTeamGame({ A: a, B: b });
+  room.history = [];
+  room.pendingTargets = {}; room.pendingMoves = {}; room.targets = {}; room.again = {};
+  room.phase = 'playing'; room.stage = 'target';
+  room.remaining = TARGET_MS; room.deadline = null;
+  stopRoundTimer(room);
+  room.remaining = TARGET_MS;
+  startRoundTimer(room);
+  touch(room);
+  broadcast(room, { t: 'rematch' });
+  broadcastView(room);
+}
+
+function handleTeamResume(ws, msg, room) {
+  const token = String(msg.token || '');
+  const seatKey = Object.keys(room.seats).find(k => room.seats[k] && room.seats[k].token === token);
+  if (!seatKey) { send(ws, { t: 'error', code: 'SEAT_GONE', message: '座位已失效，请重新加入房间。' }); return; }
+  handleGone(ws, { immediate: false });
+  const seat = room.seats[seatKey];
+  if (seat.ws && seat.ws !== ws) { const old = seat.ws; seat.ws = null; try { old.close(4000, 'replaced'); } catch {} }
+  seat.ws = ws;
+  const a = sessionAccount(msg);
+  if (a) Object.assign(seat, seatInfo(msg, seat.nickname));
+  else if (typeof msg.name === 'string' && msg.name.trim()) seat.nickname = cleanName(msg.name, seat.nickname);
+  ws.meta = { room, seat: seatKey };
+  if (room.disconnectTimers[seatKey]) { clearTimeout(room.disconnectTimers[seatKey]); room.disconnectTimers[seatKey] = null; }
+  touch(room);
+  if (room.phase === 'playing' && allConnected(room) && room.deadline == null && room.timer == null) startRoundTimer(room);
+  send(ws, teamView(room, seatKey));
+  broadcastView(room);
+}
+
+function handleTeamGone(ws, { immediate = false } = {}) {
+  const meta = ws.meta; if (!meta) return;
+  ws.meta = null;
+  const { room, seat } = meta;
+  const seatObj = room.seats[seat];
+  if (!seatObj || seatObj.ws !== ws) return;
+  seatObj.ws = null;
+  touch(room);
+  if (room.phase === 'lobby') {
+    if (room.disconnectTimers[seat]) { clearTimeout(room.disconnectTimers[seat]); room.disconnectTimers[seat] = null; }
+    delete room.seats[seat];
+    if (!Object.keys(room.seats).length) { deleteRoom(room); return; }
+    if (room.host === seat) room.host = TEAM_SEAT_IDS.find(id => room.seats[id]);
+    broadcast(room, { t: 'notice', message: (seatObj.nickname || '玩家') + ' 离开了房间。' });
+    broadcastView(room);
+    return;
+  }
+  if (room.phase === 'playing') pauseRoundTimer(room);
+  if (immediate) { onTeamDisconnectTimeout(room, seat); return; }
+  if (room.disconnectTimers[seat]) clearTimeout(room.disconnectTimers[seat]);
+  room.disconnectTimers[seat] = setTimeout(() => onTeamDisconnectTimeout(room, seat), RECONNECT_MS);
+  broadcast(room, { t: 'notice', message: (seatObj.nickname || '玩家') + ' 掉线了，等待重连…', except: seat });
+  broadcastView(room);
+}
+
+function onTeamDisconnectTimeout(room, seat) {
+  room.disconnectTimers[seat] = null;
+  const seatObj = room.seats[seat];
+  if (!seatObj || seatObj.ws) return;
+  if (room.phase !== 'playing') {
+    // 对局结束后掉线：直接移除
+    delete room.seats[seat];
+    if (!Object.keys(room.seats).length) { deleteRoom(room); return; }
+    if (room.host === seat) room.host = TEAM_SEAT_IDS.find(id => room.seats[id]);
+    broadcastView(room);
+    return;
+  }
+  const side = teamSideOf(seat);
+  const enemy = teamEnemySide(side);
+  // 移出座位并让其单位阵亡
+  delete room.seats[seat];
+  if (room.game.units[seat]) room.game.units[seat].alive = false;
+  delete room.pendingTargets[seat]; delete room.pendingMoves[seat]; delete room.again[seat];
+  if (room.host === seat) room.host = TEAM_SEAT_IDS.find(id => room.seats[id]);
+  const left = teamSeatsOfSide(room, side);
+  const enemyLeft = teamSeatsOfSide(room, enemy);
+  if (!left.length || !enemyLeft.length) {
+    let winner = null;
+    if (!left.length && !enemyLeft.length) winner = 'draw';
+    else winner = left.length ? side : enemy;
+    finishTeam(room, { winner, reason: 'empty', events: [{ type: 'teamEmpty', side: left.length ? enemy : side }] });
+    return;
+  }
+  // 继续当前阶段：若剩余存活单位已提交齐，则推进
+  if (room.phase === 'playing') {
+    maybeAdvanceTeam(room);
+    if (room.phase === 'playing' && room.deadline == null) startRoundTimer(room);
+    broadcastView(room);
+  }
+}
+
+function maybeAdvanceTeam(room) {
+  if (room.phase !== 'playing') return;
+  const alive = teamAliveSeats(room);
+  if (!alive.length) return;
+  if (room.stage === 'target') {
+    if (alive.every(id => room.pendingTargets[id])) beginTeamSkillStage(room);
+  } else if (room.stage === 'skill') {
+    if (alive.every(id => room.pendingMoves[id])) settleTeamRound(room);
+  }
+}
+
+function beginTeamSkillStage(room) {
+  const alive = teamAliveSeats(room);
+  const targets = {};
+  for (const id of alive) {
+    if (!room.pendingTargets[id]) {
+      const en = teamTargets(room.game, id);
+      room.pendingTargets[id] = en[0] || null;
+    }
+    targets[id] = room.pendingTargets[id];
+  }
+  room.targets = targets;
+  room.stage = 'skill';
+  room.pendingMoves = {};
+  stopRoundTimer(room);
+  room.remaining = SKILL_MS;
+  startRoundTimer(room);
+  touch(room);
+  broadcastView(room);
+}
+
+function settleTeamRound(room) {
+  const alive = teamAliveSeats(room);
+  const actions = {};
+  for (const id of alive) {
+    actions[id] = { target: room.targets[id] || null, move: room.pendingMoves[id] || 'charge' };
+  }
+  const before = room.game;
+  const res = applyTeamRound(before, actions);
+  for (const id of alive) actions[id] = { target: actions[id].target, move: actions[id].move };
+  room.game = res.next;
+  const entry = { round: before.round, moves: actions, targets: { ...room.targets }, events: res.events, state: res.next, over: res.over, winner: res.winner, reason: 'play' };
+  pushHistory(room, entry);
+  stopRoundTimer(room);
+  room.pendingTargets = {}; room.pendingMoves = {}; room.targets = {};
+  room.again = {};
+  if (res.over) { finishTeam(room, entry); return; }
+  room.stage = 'target';
+  room.phase = 'playing';
+  room.remaining = TARGET_MS;
+  startRoundTimer(room);
+  touch(room);
+  broadcast(room, { t: 'roundResult', ...entry, msLeft: remainingMs(room) });
+  broadcastView(room);
+}
+
+function finishTeam(room, entry) {
+  stopRoundTimer(room);
+  room.pendingTargets = {}; room.pendingMoves = {}; room.targets = {}; room.again = {};
+  room.phase = 'over';
+  room.game = { ...room.game, over: true, winner: entry.winner };
+  const last = { round: room.game.round, moves: entry.moves || null, events: entry.events, state: room.game, over: true, winner: entry.winner, reason: entry.reason };
+  if (!room.history.length || room.history[room.history.length - 1] !== last) pushHistory(room, last);
+  touch(room);
+  bumpTeamStats(room, entry.winner);
+  broadcast(room, { t: 'roundResult', ...last, msLeft: null });
+  broadcastView(room);
+}
+
+function bumpTeamStats(room, winner) {
+  for (const key of Object.keys(room.seats)) {
+    const seat = room.seats[key], a = seat && seat.accountRef;
+    if (!a) continue;
+    a.stats.onlinePlayed++;
+    if (winner === teamSideOf(key)) a.stats.onlineWins++;
+  }
+  saveAccounts();
+}
+
+function onTeamTimeout(room) {
+  room.timer = null; room.deadline = null; room.remaining = null;
+  if (room.phase !== 'playing') return;
+  if (room.stage === 'target') { beginTeamSkillStage(room); return; }
+  // 技能阶段超时：未提交的按 charge 补齐结算
+  const alive = teamAliveSeats(room);
+  for (const id of alive) if (!room.pendingMoves[id]) room.pendingMoves[id] = 'charge';
+  settleTeamRound(room);
+}
+
+function handleTeamTarget(ws, msg) {
+  const meta = ws.meta; if (!meta || meta.room.kind !== 'team') return;
+  const { room, seat } = meta;
+  const fail = (code, message) => { send(ws, { t: 'error', code, message }); send(ws, teamView(room, seat)); };
+  if (room.seats[seat]?.ws !== ws) { fail('NOT_IN_ROOM', '你不在房间中。'); return; }
+  if (room.phase !== 'playing') { fail('NOT_PLAYING', '对局未在进行中。'); return; }
+  if (room.stage !== 'target') { fail('WRONG_STAGE', '现在不是选择目标阶段。'); return; }
+  if (!room.game.units[seat]?.alive) { fail('DEAD', '你的角色已阵亡。'); return; }
+  if (msg.round !== room.game.round) { fail('WRONG_ROUND', '回合已变化，请重试。'); return; }
+  const target = msg.target;
+  if (!teamTargets(room.game, seat).includes(target)) { fail('BAD_TARGET', '目标必须是存活的敌人。'); return; }
+  if (room.pendingTargets[seat]) { fail('ALREADY_TARGETED', '本回合已选择目标。'); return; }
+  room.pendingTargets[seat] = target;
+  touch(room);
+  maybeAdvanceTeam(room);
+  if (room.phase === 'playing') broadcastView(room);
+}
+
+function handleTeamMove(ws, msg) {
+  const meta = ws.meta; if (!meta || meta.room.kind !== 'team') return;
+  const { room, seat } = meta;
+  const fail = (code, message) => { send(ws, { t: 'error', code, message }); send(ws, teamView(room, seat)); };
+  if (room.seats[seat]?.ws !== ws) { fail('NOT_IN_ROOM', '你不在房间中。'); return; }
+  if (room.phase !== 'playing') { fail('NOT_PLAYING', '对局未在进行中。'); return; }
+  if (room.stage !== 'skill') { fail('WRONG_STAGE', '现在不是选择技能阶段。'); return; }
+  if (!room.game.units[seat]?.alive) { fail('DEAD', '你的角色已阵亡。'); return; }
+  if (msg.round !== room.game.round) { fail('WRONG_ROUND', '回合已变化，请重试。'); return; }
+  const move = msg.move;
+  if (!MOVES[move]) { fail('BAD_MOVE', '无效的招式。'); return; }
+  if (room.pendingMoves[seat]) { fail('ALREADY_MOVED', '本回合已出招。'); return; }
+  if (!canUseTeam(room.game, seat, move)) { fail('CANNOT_USE', '气不足或防具被禁用。'); return; }
+  room.pendingMoves[seat] = move;
+  touch(room);
+  maybeAdvanceTeam(room);
+  if (room.phase === 'playing') broadcastView(room);
+}
+
+function handleTeamAgain(ws) {
+  const meta = ws.meta; if (!meta || meta.room.kind !== 'team') return;
+  const { room, seat } = meta;
+  if (room.seats[seat]?.ws !== ws) return;
+  if (room.phase !== 'over') return;
+  room.again[seat] = true;
+  touch(room);
+  // 已掉线座位在对局结束时移除后再判断
+  const connected = Object.keys(room.seats).filter(k => room.seats[k] && room.seats[k].ws);
+  const disconnected = Object.keys(room.seats).filter(k => room.seats[k] && !room.seats[k].ws);
+  for (const k of disconnected) { delete room.seats[k]; if (room.host === k) room.host = TEAM_SEAT_IDS.find(id => room.seats[id]); }
+  const sides = { A: teamSeatsOfSide(room, 'A'), B: teamSeatsOfSide(room, 'B') };
+  if (!sides.A.length || !sides.B.length) { broadcastView(room); return; }
+  if (connected.every(k => room.again[k])) startTeamGame(room);
+  else broadcastView(room);
+}
+
 wss.on('connection', ws => {
   ws.meta = null;
   ws.isAlive = true;
@@ -745,10 +1107,18 @@ wss.on('connection', ws => {
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
     switch (msg.t) {
       case 'create': handleCreate(ws, msg); break;
-      case 'join': handleJoin(ws, msg); break;
+      case 'join': {
+        const c = String(msg.code || '').trim().toUpperCase();
+        const r = rooms.get(c);
+        if (r && r.kind === 'team') handleTeamJoin(ws, msg, r); else handleJoin(ws, msg);
+        break;
+      }
       case 'resume': handleResume(ws, msg); break;
-      case 'move': handleMove(ws, msg); break;
-      case 'again': handleAgain(ws); break;
+      case 'switch_side': handleTeamSwitch(ws, msg); break;
+      case 'start': handleTeamStart(ws, msg); break;
+      case 'target': handleTeamTarget(ws, msg); break;
+      case 'move': if (ws.meta?.room?.kind === 'team') handleTeamMove(ws, msg); else handleMove(ws, msg); break;
+      case 'again': if (ws.meta?.room?.kind === 'team') handleTeamAgain(ws); else handleAgain(ws); break;
       case 'leave': handleGone(ws, { immediate: true }); break;
       default: send(ws, { t: 'error', code: 'UNKNOWN', message: '未知消息。' });
     }

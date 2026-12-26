@@ -1,11 +1,21 @@
-import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound } from '/rules.js';
+import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTeam, teamTargets, applyTeamRound, TEAM_MAX, TARGET_MS, SKILL_MS } from '/rules.js';
+import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
+const APP_VERSION = '1.4.5';
+const UPDATES = [
+  ['v1.4.5', '搓团体验修复 —— 搓团 AI 不再反复小波对撞清零；目标选择改为左己方、右敌方并从上到下排列；计时器改为 00:00 大字并增加行动提示；单机与联机模式切换动画与信息页一致。'],
+  ['v1.4.4', '新增「搓团」团队玩法（经典 1v1 与搓团切换；AI 对战每方 1–6 人，联机每队最多 6 人、可自由换队）；每回合前 10 秒选目标、后 5 秒选技能；搓团 AI 全部使用搓区 AI 并支持集火/防具/偷剁协作；信息、账户、登录改为独立页面并加入高斯模糊过渡；每次新版本全屏显示更新公告（可确认或不再显示）。'],
+  ['v1.4.3', '规则与 AI 更新 —— 「偷」改为趁对方攒气时偷到自己 +2 气、对方本次 +0 气；AI 按新规则调整偷/反偷/攒气权重。'],
+  ['v1.4.2', '账号更新 —— 注册改为邮箱必填；班级和姓名改为选填（都填时才校验唯一）；新增匿名游玩（不保存数据）；登录支持邮箱；支持安装为手机 App（PWA）。'],
+  ['v1.4.1', 'AI 更新 —— 难度菜单改名「菜狗 / 入门 / 搓区」；搓区 AI 新增骗招：3 气逼栅栏、对手爱小盾时大波碎盾、对手常攒气时偷气、对手常偷时剁人反偷、对波陷阱与重复惩罚，并改用混合策略出招，对手猜不到下一招（单步耗时约 25ms）。'],
+  ['v1.4', '删除所有特殊事件；「偷」改为只能在对方攒气时获得 2 气，其余情况 0 气；新增账户注册登录、头像上传、称号与战绩；底部悬浮操作栏；信息与账户页面。'],
+];
 const SKILL = { easy: 0.35, normal: 0.62, hard: 0.78 };
 const DIFF_NAME = { easy: '菜狗', normal: '入门', hard: '搓区' };
 
 const online = {
-  mode: 'single', active: false, ws: null, code: null, token: null, seat: null,
+  mode: 'single', kind: 'duel', active: false, ws: null, code: null, token: null, seat: null,
   game: null, phase: 'waiting', pendingMe: false, opponent: null, msLeft: null,
   roundMs: 10000, history: [], loggedCount: 0, meName: '玩家', round: 0,
   reconnectTimer: null, reconnectDelay: 500, intentional: false, paused: false,
@@ -66,14 +76,81 @@ function profileHTML(p, isMe) {
   return '<div class="who-id"><img class="who-avatar" src="' + avatar + '" alt=""><div class="who-meta"><b>' + name + '</b>' + sub + '</div>' + title + '</div>';
 }
 function escapeHTML(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-function openSheet(id) { $(id).classList.add('open'); }
-function closeSheet(id) { $(id).classList.remove('open'); }
-document.querySelectorAll('[data-close-sheet]').forEach(b => {
-  b.onclick = () => closeSheet(b.dataset.closeSheet);
+// ===== 全屏页面（信息 / 账户 / 注册登录）与高斯模糊过渡 =====
+const pageStack = [];
+function syncPages() {
+  const open = pageStack.length > 0;
+  document.body.classList.toggle('page-open', open);
+  for (const el of document.querySelectorAll('.page')) {
+    const on = pageStack.includes(el.id);
+    el.classList.toggle('open', on);
+    if (on) el.hidden = false; else el.hidden = true;
+  }
+}
+function openPage(id) {
+  const el = $(id);
+  if (!el) return;
+  if (!pageStack.includes(id)) pageStack.push(id);
+  syncPages();
+  el.scrollTop = 0;
+}
+function closePage(id) {
+  const i = pageStack.indexOf(id);
+  if (i >= 0) pageStack.splice(i, 1);
+  syncPages();
+}
+function closeTopPage() {
+  if (pageStack.length) closePage(pageStack[pageStack.length - 1]);
+}
+function openSheet(id) { openPage(id); }
+function closeSheet(id) { closePage(id); }
+document.querySelectorAll('[data-close-page]').forEach(b => {
+  b.onclick = () => closePage(b.dataset.closePage);
 });
-document.querySelectorAll('.sheet-mask').forEach(m => {
-  m.addEventListener('click', e => { if (e.target === m) closeSheet(m.id); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('update-screen').hidden) return;
+  if (pageStack.length) { closeTopPage(); e.preventDefault(); }
 });
+// 切换对战/联机玩法时的模糊过渡（与信息页一致）
+function pageSwitchBlur() {
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  const body = document.body;
+  clearTimeout(pageSwitchBlur._t);
+  body.classList.remove('mode-switch');
+  void body.offsetWidth;
+  body.classList.add('mode-switch');
+  pageSwitchBlur._t = setTimeout(() => body.classList.remove('mode-switch'), 280);
+}
+
+// ===== 全屏版本更新公告 =====
+function renderUpdateList() {
+  const host = $('update-list');
+  if (!host) return;
+  host.innerHTML = UPDATES.map(([ver, text]) => '<div class="up-ver">' + escapeHTML(ver) + '</div><p>' + escapeHTML(text) + '</p>').join('');
+  const title = $('update-title');
+  if (title) title.textContent = '更新公告 · v' + APP_VERSION;
+}
+function readUpdateHidden() {
+  try { return localStorage.getItem('cuoshou_update_hidden_version') || ''; } catch (e) { return ''; }
+}
+function showUpdateScreen() {
+  renderUpdateList();
+  $('update-screen').hidden = false;
+  document.body.classList.add('update-open');
+}
+function hideUpdateScreen() {
+  $('update-screen').hidden = true;
+  document.body.classList.remove('update-open');
+}
+$('update-ok').onclick = () => hideUpdateScreen();
+$('update-ignore').onclick = () => {
+  try { localStorage.setItem('cuoshou_update_hidden_version', APP_VERSION); } catch (e) {}
+  hideUpdateScreen();
+};
+$('update-screen').addEventListener('click', e => { if (e.target === $('update-screen')) hideUpdateScreen(); });
+$('show-update-btn').onclick = () => showUpdateScreen();
+if (readUpdateHidden() !== APP_VERSION) showUpdateScreen();
 function showToast(text, bad) {
   const el = $('toast');
   el.textContent = text || '';
@@ -117,7 +194,7 @@ $('auth-guest').onclick = () => {
   guest.active = true;
   guest.name = '匿名玩家';
   const intent = guestIntent; guestIntent = null;
-  closeSheet('auth-sheet');
+  closeSheet('auth-page');
   showToast('匿名游玩中：数据不会保存');
   updateAccountUI();
   if (intent === 'online' && online.mode !== 'online') switchMode('online');
@@ -134,7 +211,7 @@ $('auth-form').addEventListener('submit', async e => {
     if (!res.ok) { $('auth-error').textContent = res.error || '操作失败。'; return; }
     setSession(res.token, res.account);
     guest.active = false; guest.name = '';
-    closeSheet('auth-sheet');
+    closeSheet('auth-page');
     $('auth-password').value = '';
     const intent = guestIntent; guestIntent = null;
     showToast(reg ? '注册成功，欢迎 ' + res.account.nickname : '欢迎回来，' + res.account.nickname);
@@ -147,7 +224,7 @@ function renderAccountPage() {
   const a = user.account;
   if (!a) {
     $('acc-body').innerHTML = '<div class="hint">' + (guest.active ? '当前是匿名游玩：数据不会保存，退回到正式账户即可保存资料与战绩。' : '请先注册或登录账户，即可修改资料、查看称号与战绩。') + '</div><button type="button" class="btn primary wide" id="acc-go-auth">注册 / 登录</button>';
-    $('acc-go-auth').onclick = () => { closeSheet('account-sheet'); openSheet('auth-sheet'); };
+    $('acc-go-auth').onclick = () => { closeSheet('account-page'); openSheet('auth-page'); };
     return;
   }
   const s = a.stats || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
@@ -201,7 +278,7 @@ function renderAccountPage() {
   };
   $('acc-logout').onclick = () => { setSession('', null); renderAccountPage(); showToast('已退出登录'); if (online.mode === 'online') render(); };
 }
-$('nav-account').onclick = () => { renderAccountPage(); openSheet('account-sheet'); };
+$('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
 updateAccountUI();
 if (user.token) api('/api/me').then(res => { if (res.ok && res.account) setSession(user.token, res.account); else setSession('', null); }).catch(() => {});
 
@@ -276,11 +353,21 @@ function addLog(cls, text, round) {
 
 function fresh() {
   if (online.mode === 'online') return;
+  if (team.singleOn) { freshTeam(); return; }
+  setDuelVisible(true);
   S = { round: 1, p: { qi: 0, ban: 0, defBan: 0 }, a: { qi: 0, ban: 0, defBan: 0 }, hist: [], aiHist: [], over: false };
   $('banner').innerHTML = '';
   $('log').innerHTML = '';
   addLog('r', '对战开始，双方各 0 气。选择你的行动。');
   render();
+}
+
+function setDuelVisible(v) {
+  document.body.classList.toggle('team-mode', !v);
+  const db = $('duel-board'); if (db) db.hidden = !v;
+  const tb = $('team-board'); if (tb) { tb.hidden = true; tb.innerHTML = ''; }
+  if ($('p-who')) $('p-who').hidden = false;
+  if ($('a-who')) $('a-who').hidden = false;
 }
 
 function renderDots(el, qi) {
@@ -298,6 +385,8 @@ function statusText(g, seat) {
 }
 
 function render() {
+  if (isTeamMode()) { renderTeamMode(); return; }
+  setDuelVisible(true);
   const inOnline = online.mode === 'online';
   const hasGame = !inOnline || !!online.game;
   const g = inOnline
@@ -347,6 +436,7 @@ function render() {
     }
   }
   if (inOnline) renderOnlineChrome();
+  else $('foot-text').textContent = '选择出招';
 }
 
 // ===== 纯规则模拟（与联机规则一致，仅供 AI 推演，不改 S） =====
@@ -705,6 +795,394 @@ function bumpAIStats(won, draw) {
   }).catch(() => {});
 }
 
+// ===== 搓团（团队对战） ===== //
+const team = {
+  singleOn: false, size: 2,
+  game: null, stage: 'target', targets: {}, aiPlan: { targets: {}, moves: {} },
+  hist: {}, targetHist: {}, playerId: 'P',
+  myTarget: null, myMove: null, deadline: null, stageMs: TARGET_MS, active: false,
+  profiles: {},
+};
+function isTeamMode() { return online.mode === 'online' ? online.kind === 'team' : team.singleOn; }
+function teamSideIds(g, side) { return (g.sides[side] || []).filter(id => g.units[id]); }
+function teamAliveIds(g, side) { return teamSideIds(g, side).filter(id => g.units[id].alive); }
+function teamMySide() { return online.mode === 'online' ? online.side : 'A'; }
+function teamMyId() { return online.mode === 'online' ? online.seat : team.playerId; }
+function teamCurrentGame() { return online.mode === 'online' ? online.game : team.game; }
+function teamProfiles(game) {
+  if (online.mode === 'online') {
+    const m = {};
+    for (const u of online.units || []) m[u.id] = { id: u.id, side: u.side, name: u.name, profile: u.profile, connected: u.connected };
+    return m;
+  }
+  const me = user.account ? { nickname: user.account.nickname, account: user.account.account, className: user.account.className, realName: user.account.realName, avatar: user.account.avatar, title: user.account.title } : (guest.active ? { nickname: guest.name, avatar: '', title: '' } : { nickname: '你', avatar: '', title: '' });
+  const m = {};
+  if (!game) return m;
+  for (const id of teamSideIds(game, 'A')) {
+    if (id === team.playerId) m[id] = { id, side: 'A', name: me.nickname, profile: me, connected: true };
+    else m[id] = { id, side: 'A', name: '搓友 ' + id.slice(1), profile: { nickname: '搓友 ' + id.slice(1), avatar: '', title: '搓区' + id.slice(1) + '号' }, connected: true };
+  }
+  for (const id of teamSideIds(game, 'B')) m[id] = { id, side: 'B', name: '搓敌 ' + id.slice(1), profile: { nickname: '搓敌 ' + id.slice(1), avatar: '', title: '搓区' + id.slice(1) + '号' }, connected: true };
+  return m;
+}
+function newSingleTeamGame() {
+  const n = Math.max(1, Math.min(TEAM_MAX, team.size || 2));
+  const A = ['P'];
+  for (let i = 2; i <= n; i++) A.push('A' + i);
+  const B = [];
+  for (let i = 1; i <= n; i++) B.push('B' + i);
+  return { game: newTeamGame({ A, B }), A, B };
+}
+function freshTeam() {
+  stopTeamAuto();
+  const { game } = newSingleTeamGame();
+  team.game = game; team.hist = {}; team.targetHist = {};
+  team.stage = 'target'; team.targets = {}; team.aiPlan = { targets: {}, moves: {} };
+  team.myTarget = null; team.myMove = null; team.active = true; team.startTs = Date.now();
+  team.deadline = Date.now() + TARGET_MS; team.stageMs = TARGET_MS;
+  $('banner').innerHTML = ''; $('log').innerHTML = '';
+  addLog('r', '搓团开始：' + team.size + 'v' + team.size + '，每回合前 10 秒选目标，后 5 秒选技能。');
+  planSingleTeamAI();
+  render();
+}
+let teamAutoTimer = null;
+function stopTeamAuto() { if (teamAutoTimer) { clearTimeout(teamAutoTimer); teamAutoTimer = null; } }
+function singleTeamAutoFlow() {
+  stopTeamAuto();
+  if (!team.game || team.game.over || team.active === false) return;
+  if (team.game.units[team.playerId] && team.game.units[team.playerId].alive) return;
+  teamAutoTimer = setTimeout(() => {
+    teamAutoTimer = null;
+    if (!team.game || team.game.over || team.active === false) return;
+    if (team.game.units[team.playerId] && team.game.units[team.playerId].alive) { render(); return; }
+    settleSingleTeam(null);
+  }, 420);
+}
+function planSingleTeamAI() {
+  const g = team.game; if (!g) return;
+  const all = planTeamRound(g, 'A', { hist: team.hist, targetHist: team.targetHist, rng: Math.random });
+  const foe = planTeamRound(g, 'B', { hist: team.hist, targetHist: team.targetHist, rng: Math.random });
+  const targets = {}, moves = {};
+  for (const id of teamAliveIds(g, 'A')) {
+    if (id === team.playerId) continue;
+    targets[id] = all.targets[id]; moves[id] = all.moves[id];
+  }
+  for (const id of teamAliveIds(g, 'B')) { targets[id] = foe.targets[id]; moves[id] = foe.moves[id]; }
+  team.aiPlan = { targets, moves };
+}
+function singleTeamSubmitTarget(target) {
+  if (team.stage !== 'target' || !team.game || team.game.over || !team.active) return;
+  const g = team.game;
+  if (!g.units[team.playerId] || !g.units[team.playerId].alive) return;
+  const myEnemies = teamTargets(g, team.playerId);
+  if (!myEnemies.includes(target)) return;
+  team.myTarget = target;
+  team.targets = { ...team.aiPlan.targets, [team.playerId]: target };
+  team.stage = 'skill';
+  team.stageMs = SKILL_MS; team.deadline = Date.now() + SKILL_MS;
+  team.myMove = null;
+  addLog('r', '目标已确定：' + teamIdName(team.playerId) + ' → ' + teamIdName(target) + '。5 秒内选择技能。');
+  render();
+}
+function singleTeamTimeout() {
+  if (!team.game || team.game.over) return;
+  if (team.game.units[team.playerId] && !team.game.units[team.playerId].alive) { settleSingleTeam(null); return; }
+  if (team.stage === 'target') {
+    const en = teamTargets(team.game, team.playerId);
+    singleTeamSubmitTarget(en[0] || null);
+  } else {
+    const mv = ORDER.filter(k => canUseTeam(team.game, team.playerId, k));
+    singleTeamSubmitMove(mv.includes('charge') ? 'charge' : (mv[0] || 'charge'));
+  }
+}
+function singleTeamSubmitMove(move) {
+  if (team.stage !== 'skill' || !team.game || team.game.over) return;
+  const playerAlive = team.game.units[team.playerId] && team.game.units[team.playerId].alive;
+  if (playerAlive && !canUseTeam(team.game, team.playerId, move)) return;
+  team.myMove = move;
+  settleSingleTeam(move);
+}
+function settleSingleTeam(playerMove) {
+  if (!team.game || team.game.over) return;
+  const g = team.game;
+  const actions = {};
+  for (const id of teamAliveIds(g, 'A').concat(teamAliveIds(g, 'B'))) {
+    if (id === team.playerId) {
+      const en = teamTargets(g, id);
+      const target = (team.targets[id] || team.myTarget) && en.includes(team.targets[id] || team.myTarget) ? (team.targets[id] || team.myTarget) : en[0];
+      actions[id] = { target, move: playerMove || 'charge' };
+    } else {
+      actions[id] = { target: team.aiPlan.targets[id] || teamTargets(g, id)[0], move: team.aiPlan.moves[id] || 'charge' };
+    }
+  }
+  const before = g;
+  const res = applyTeamRound(before, actions);
+  for (const id of Object.keys(actions)) {
+    (team.hist[id] = team.hist[id] || []).push(actions[id].move);
+    (team.targetHist[id] = team.targetHist[id] || []).push(actions[id].target);
+  }
+  team.game = res.next;
+  const lines = describeTeamRound({ moves: actions, events: res.events, winner: res.winner, over: res.over, reason: 'play', round: before.round }, teamMySide(), teamProfiles(before), team.playerId);
+  addLog('', lines.join('<br>'), before.round);
+  if (res.over) {
+    team.active = false; team.deadline = null; stopTeamAuto();
+    bumpAIStats(res.winner === teamMySide(), res.winner === 'draw');
+    showBanner(res.winner === 'draw' ? '平局 · 双方全灭' : (res.winner === teamMySide() ? '搓团胜利！' : '搓团失败'), res.winner === teamMySide() ? 'win' : (res.winner === 'draw' ? 'draw' : 'lose'), true);
+  } else {
+    team.stage = 'target'; team.targets = {}; team.myTarget = null; team.myMove = null;
+    team.deadline = Date.now() + TARGET_MS; team.stageMs = TARGET_MS;
+    planSingleTeamAI();
+    $('banner').innerHTML = '';
+    singleTeamAutoFlow();
+  }
+  render();
+}
+const teamProfileOf = (id, profiles) => (profiles[id] && profiles[id].profile) || { nickname: id };
+function teamIdName(id, profiles) {
+  const prof = profiles || teamProfiles(teamCurrentGame());
+  const p = teamProfileOf(id, prof);
+  return p.nickname || p.name || id;
+}
+function teamStatusText(u, g) {
+  if (!u) return '';
+  if (!u.alive) return '已阵亡';
+  const parts = [];
+  if (g.round <= (u.ban || 0)) parts.push('小盾禁 ' + (u.ban - g.round + 1));
+  if (g.round <= (u.defBan || 0)) parts.push('防具禁 ' + (u.defBan - g.round + 1));
+  return parts.length ? parts.join(' · ') : '状态正常';
+}
+function renderTeamBoard(g, profiles) {
+  const host = $('team-board');
+  if (!host) return;
+  const mySide = teamMySide(), myId = teamMyId();
+  const onlineOn = online.mode === 'online';
+  const lobby = onlineOn && online.lobby;
+  const stage = onlineOn ? online.stage : team.stage;
+  const selectedTarget = onlineOn ? (online.yourTarget || online.selectedTarget || null) : (team.myTarget || (team.stage === 'skill' ? team.myTarget : null));
+  const revealed = onlineOn ? (online.targets || null) : (team.stage === 'skill' ? team.targets : null);
+  const foeSide = mySide === 'A' ? 'B' : 'A';
+  const sides = [mySide, foeSide];
+  const parts = [];
+  for (const side of sides) {
+    const ids = lobby ? Object.keys(profiles).filter(k => profiles[k].side === side) : (g ? (g.sides[side] || []) : []);
+    if (!ids.length) continue;
+    const mine = side === mySide;
+    const cards = ids.map(id => {
+      const u = lobby ? { qi: 0, ban: 0, defBan: 0, alive: true } : g.units[id];
+      const p = profiles[id] || { profile: { nickname: id }, name: id };
+      const prof = p.profile || { nickname: p.name || id };
+      const isMe = id === myId;
+      const enemy = !mine;
+      const alive = u ? u.alive : true;
+      const canPick = enemy && alive && stage === 'target' && !(g && g.over) && (onlineOn
+        ? online.phase === 'playing' && !online.pendingMe && canTarget(id)
+        : team.active && !team.myTarget && canTarget(id));
+      const chosen = selectedTarget === id;
+      const targetOf = revealed ? revealed[id] : null;
+      const mark = targetOf ? '<div class="team-unit-mark">目标：' + escapeHTML(teamIdName(targetOf, profiles)) + '</div>' : (lobby ? '' : '<div class="team-unit-mark">' + (stage === 'target' ? ((onlineOn ? online.yourPending : team.myTarget) && isMe ? '已选目标' : (enemy ? (canPick ? '点我选为目标' : '') : '')) : (id === myId ? '已选技能' : '')) + '</div>');
+      const cls = 'team-unit' + (alive ? '' : ' unit-dead') + (isMe ? ' unit-me' : '') + (canPick ? ' unit-targetable' : '') + (chosen ? ' unit-chosen' : '');
+      return '<div class="' + cls + '" data-unit="' + id + '" role="button" tabindex="0">' +
+        '<div class="team-unit-top"><img src="' + avatarSrc(prof.avatar) + '" alt=""><b>' + escapeHTML(prof.nickname || p.name || id) + '</b>' + (isMe ? '<span class="tag">我</span>' : '') + '</div>' +
+        '<div class="team-unit-meta"><span class="qi-mini">' + (u ? u.qi : 0) + ' 气</span><span class="dots">' + dotsHTML(u ? u.qi : 0) + '</span></div>' +
+        '<div class="team-unit-status' + ((!alive || (u && (g.round <= u.ban || g.round <= (u.defBan || 0)))) ? ' warn' : '') + '">' + escapeHTML(teamStatusText(u, g || { round: 1 })) + '</div>' +
+        mark + '</div>';
+    }).join('');
+    parts.push('<div class="team-side ' + (mine ? 'side-mine' : 'side-foe') + '"><div class="team-side-head"><span>' + (mine ? '我方 · ' + side + ' 队' : '敌方 · ' + side + ' 队') + '</span><span>' + ids.length + ' 人</span></div><div class="team-units">' + cards + '</div></div>');
+  }
+  host.innerHTML = parts.join('');
+  host.hidden = false;
+  host.querySelectorAll('.unit-targetable').forEach(el => {
+    const pick = () => pickTeamTarget(el.dataset.unit);
+    el.onclick = pick;
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+  });
+}
+function dotsHTML(qi) {
+  let h = '';
+  for (let i = 0; i < CAP; i++) h += '<span class="dot' + (i < qi ? ' on' : '') + '"></span>';
+  return h;
+}
+function canTarget(id) {
+  if (online.mode === 'online') return online.kind === 'team' && !!online.game && teamTargets(online.game, online.seat).includes(id);
+  return !!team.game && teamTargets(team.game, team.playerId).includes(id);
+}
+function pickTeamTarget(id) {
+  if (online.mode === 'online') sendTeamTarget(id); else singleTeamSubmitTarget(id);
+}
+function renderTeamMode() {
+  if (online.mode === 'online' && !online.active) { renderDuelHiddenForTeam(); return; }
+  const g = teamCurrentGame();
+  const profiles = teamProfiles(g);
+  const onlineOn = online.mode === 'online';
+  const lobby = onlineOn && online.lobby;
+  const stage = onlineOn ? online.stage : team.stage;
+  const myId = teamMyId();
+  document.body.classList.add('team-mode');
+  $('duel-board').hidden = true;
+  $('team-board').hidden = lobby;
+  if (!lobby && g) renderTeamBoard(g, profiles); else $('team-board').innerHTML = '';
+  $('p-who').hidden = true; $('a-who').hidden = true;
+  const u = g && g.units[myId];
+  const over = g ? g.over : false;
+  const phase = onlineOn ? online.phase : (team.active ? 'playing' : 'over');
+  const locked = onlineOn
+    ? (online.phase !== 'playing' || online.paused || !online.ws || online.ws.readyState !== 1)
+    : (!team.active || over);
+  const stageLock = stage === 'target' && !(onlineOn ? online.pendingMe : !!team.myTarget);
+  const groups = { 'row-econ': ['charge', 'steal', 'chop'], 'row-atk': ['smallWave', 'bigWave', 'gun'], 'row-def': ['smallShield', 'fence'] };
+  for (const gid in groups) {
+    const wrap = $(gid); wrap.innerHTML = '';
+    for (const key of groups[gid]) {
+      const m = MOVES[key];
+      const b = document.createElement('button');
+      b.className = 'act' + (gid === 'row-atk' ? ' atk' : '') + (gid === 'row-def' ? ' def' : '');
+      const usable = g && u && canUseTeam(g, myId, key);
+      b.disabled = !g || !u || !u.alive || over || !usable || locked || stage !== 'skill';
+      b.setAttribute('aria-label', m.name + (m.cost ? '，消耗 ' + m.cost + ' 气' : ''));
+      const cost = key === 'charge' ? '+1气' : (key === 'steal' ? '目标攒气+2' : (m.cost === 0 ? '免气' : m.cost + '气'));
+      b.innerHTML = '<span>' + m.name + '</span><span class="cost">' + cost + '</span>';
+      b.onclick = () => { if (onlineOn) sendTeamMove(key); else singleTeamSubmitMove(key); };
+      wrap.appendChild(b);
+    }
+  }
+  const round = g ? g.round : 0;
+  $('round').textContent = lobby ? '等待开始' : (onlineOn && !online.active ? '等待开局' : '第 ' + round + ' 回合 · 搓团');
+  $('foot-text').textContent = lobby ? '等待房主开始' : (over || phase === 'over' ? '本局结束' : (stage === 'target' ? '选择目标' : '选择技能'));
+  if (onlineOn) updateTimerUI(); else updateTeamTimerUI();
+}
+function renderDuelHiddenForTeam() {
+  document.body.classList.add('team-mode');
+  $('duel-board').hidden = true; $('team-board').hidden = true; $('team-board').innerHTML = '';
+  $('p-who').hidden = true; $('a-who').hidden = true;
+  for (const id of ['row-econ', 'row-atk', 'row-def']) { const w = $(id); if (w) w.innerHTML = ''; }
+  $('round').textContent = '等待开局'; $('foot-text').textContent = '创建或加入搓团房间';
+  updateTimerUI();
+}
+let teamTicker = null;
+function updateTeamTimerUI() {
+  if (online.mode === 'online' || !team.active || !team.deadline) {
+    if (teamTicker) { clearInterval(teamTicker); teamTicker = null; }
+    return;
+  }
+  if (!teamTicker) teamTicker = setInterval(() => {
+    if (online.mode !== 'online' && team.active && team.deadline) {
+      if (Date.now() >= team.deadline) singleTeamTimeout();
+      else renderTeamTimer();
+    } else if (teamTicker) { clearInterval(teamTicker); teamTicker = null; }
+  }, 100);
+  renderTeamTimer();
+}
+function fmtClock(ms) {
+  const total = Math.max(0, Math.ceil((ms || 0) / 1000));
+  return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
+}
+function renderTeamTimer() {
+  const el = $('timer');
+  const left = Math.max(0, (team.deadline || 0) - Date.now());
+  el.hidden = online.mode === 'online' || !team.active;
+  $('timer-num').textContent = fmtClock(left);
+  $('timer-fill').style.width = Math.max(0, Math.min(100, left / (team.stageMs || TARGET_MS) * 100)) + '%';
+  el.classList.toggle('low', left <= 3000);
+}
+function describeTeamRound(entry, mySide, profiles, myId) {
+  const lines = [];
+  const name = id => {
+    if (!id) return '无人';
+    const p = teamProfileOf(id, profiles || {});
+    return p.nickname || p.name || id;
+  };
+  const sideName = side => (side === mySide ? '我方' : '敌方');
+  for (const e of entry.events || []) {
+    if (e.type === 'charge') lines.push(name(e.by) + ' 攒气 +1。');
+    else if (e.type === 'chargeBlocked') lines.push(name(e.by) + ' 攒气被偷，本次 +0 气。');
+    else if (e.type === 'steal') lines.push(e.gained ? name(e.by) + ' 偷到 ' + name(e.target) + ' 的攒气，+' + e.gained + ' 气（' + name(e.target) + ' 本次 +0）。' : name(e.by) + ' 偷 ' + name(e.target) + ' 未得手（0 气）。');
+    else if (e.type === 'blocked') lines.push(name(e.by) + ' 的' + MOVES[e.move].name + '被' + name(e.target) + '的' + (e.def === 'fence' ? '栅栏' : '小盾') + '挡下。');
+    else if (e.type === 'shieldBreak') lines.push('<span class="sp">' + name(e.by) + ' 的大波击碎了 ' + name(e.target) + ' 的小盾，3 回合内禁小盾（未击败）！</span>');
+    else if (e.type === 'hit') lines.push('<span class="' + ((profiles && profiles[e.by] && profiles[e.by].side === mySide) ? 'win' : 'lose') + '">' + name(e.by) + ' 的' + MOVES[e.move].name + '命中 ' + name(e.target) + '！</span>');
+    else if (e.type === 'chopKill') lines.push(name(e.by) + ' 剁死了正在偷气的 ' + name(e.target) + '！');
+    else if (e.type === 'teamClash') lines.push('<span class="sp">' + name(e.a) + ' 与 ' + name(e.b) + ' 同招对撞（' + MOVES[e.move].name + '），双方气清零。</span>');
+    else if (e.type === 'powerClash') lines.push('<span class="sp">' + name(e.by) + ' 的' + MOVES[e.win].name + '压过 ' + name(e.target) + ' 的' + MOVES[e.lose].name + '！</span>');
+    else if (e.type === 'death') lines.push('<span class="' + ((profiles && profiles[e.unit] && profiles[e.unit].side === mySide) ? 'lose' : 'win') + '">' + name(e.unit) + ' 阵亡。</span>');
+    else if (e.type === 'win') lines.push('<span class="' + (e.side === mySide ? 'win' : 'lose') + '">' + (e.side === mySide ? '敌方全员阵亡，搓团胜利！' : '我方全员阵亡，搓团失败。') + '</span>');
+    else if (e.type === 'bothEmpty') lines.push('<span class="sp">双方同时全灭（平局）。</span>');
+    else if (e.type === 'teamEmpty') lines.push('<span class="sp">' + (e.side === mySide ? '我方' : '敌方') + '已无人在场。</span>');
+  }
+  return lines;
+}
+function sendTeamTarget(target) {
+  if (online.mode !== 'online' || online.kind !== 'team') return;
+  if (online.phase !== 'playing' || online.stage !== 'target' || online.pendingMe) return;
+  if (!online.game || !teamTargets(online.game, online.seat).includes(target)) return;
+  if (!wsSend({ t: 'target', round: online.game.round, target })) { setNote('正在重新连接，请稍候再选目标…', 'bad'); return; }
+  online.selectedTarget = target; online.yourTarget = target; online.pendingMe = true;
+  render();
+}
+function sendTeamMove(key) {
+  if (online.mode !== 'online' || online.kind !== 'team') return;
+  if (online.phase !== 'playing' || online.stage !== 'skill' || online.pendingMe) return;
+  const g = online.game; if (!g || g.over) return;
+  if (!canUseTeam(g, online.seat, key)) return;
+  if (!wsSend({ t: 'move', round: g.round, move: key })) { setNote('正在重新连接，请稍候再出招…', 'bad'); return; }
+  online.pendingMe = true; online.selectedMove = key;
+  render();
+}
+function applyTeamRoom(msg) {
+  online.kind = 'team'; online.code = msg.code; online.token = msg.token; online.seat = msg.seat;
+  online.side = msg.side; online.host = msg.host; online.stage = msg.stage; online.lobby = !!msg.lobby;
+  online.units = msg.units || []; online.targets = msg.targets || null;
+  online.phase = msg.phase || 'lobby'; online.game = msg.game || online.game;
+  online.yourPending = !!msg.yourPending; online.yourTarget = msg.yourTarget || null;
+  online.selectedTarget = msg.yourTarget || null;
+  online.pendingMe = !!msg.yourPending;
+  online.msLeft = msg.msLeft; online.stageMs = msg.stageMs || TARGET_MS; online.roundMs = msg.stageMs || TARGET_MS;
+  online.paused = !!msg.paused; online.history = Array.isArray(msg.history) ? msg.history : [];
+  online.againMe = !!(msg.again && msg.again.you); online.againOpp = !!(msg.again && msg.again.count >= msg.again.total);
+  online.maxTeam = msg.maxTeam || TEAM_MAX;
+  online.active = true; online.meName = msg.name || online.meName; online.me = msg.me || online.me;
+  rememberSession();
+  $('room-code').textContent = msg.code;
+  renderLobby();
+  if (online.phase === 'waiting' || online.lobby) {
+    online.startedForGame = false; online.loggedCount = 0;
+    $('room-hint').textContent = '把房间码或链接发给朋友，可在大厅换队；房主点「开始对局」。';
+  } else {
+    $('room-hint').textContent = '';
+    if (!online.startedForGame) {
+      if (online.history.length === 0) { $('log').innerHTML = ''; $('banner').innerHTML = ''; online.loggedCount = 0; addLog('r', '搓团开始，每回合先 10 秒选目标、再 5 秒选技能。'); }
+      else { online.loggedCount = 0; }
+      online.startedForGame = true;
+    }
+    if (online.paused) setNote('有玩家掉线，计时已暂停…', 'bad');
+    else if (!/房间已/.test($('net-note').textContent)) setNote('', '');
+  }
+  replayHistory();
+  resetTimer(online.phase === 'playing' && !online.paused ? online.msLeft : null);
+  render();
+}
+function renderLobby() {
+  const host = $('team-lobby');
+  if (!host) return;
+  const teamOn = online.mode === 'online' && online.kind === 'team' && online.active && online.lobby;
+  host.hidden = !teamOn;
+  if (!teamOn) { host.innerHTML = ''; return; }
+  const profs = teamProfiles(online.game);
+  const cols = ['A', 'B'].map(side => {
+    const ids = online.units.filter(u => u.side === side);
+    const mine = side === online.side;
+    const rows = ids.map(u => {
+      const p = u.profile || { nickname: u.name };
+      return '<li><img src="' + avatarSrc(p.avatar) + '" alt=""><span>' + escapeHTML(p.nickname || u.name || u.id) + (u.connected ? '' : '（掉线）') + '</span>' + (u.id === online.host ? '<span class="tag">房主</span>' : '') + '</li>';
+    }).join('') || '<li style="opacity:.6">空位</li>';
+    return '<div class="team-lobby-col' + (mine ? ' mine' : '') + '"><h3>' + (side === 'A' ? 'A 队' : 'B 队') + ' · ' + ids.length + '/6</h3><ul>' + rows + '</ul></div>';
+  }).join('');
+  const other = online.side === 'A' ? 'B' : 'A';
+  host.innerHTML = '<div class="team-lobby-list">' + cols + '</div>' +
+    '<div class="team-lobby-actions"><button type="button" class="btn" id="team-join-other">换到 ' + other + ' 队</button>' +
+    (online.host === online.seat ? '<button type="button" class="btn primary" id="team-start-btn">开始对局</button>' : '') + '</div>' +
+    '<div class="team-lobby-hint">每队最多 6 人，对方至少 1 人才能开始；双方都准备好后房主开始。</div>';
+  $('team-join-other').onclick = () => wsSend({ t: 'switch_side', side: other });
+  if ($('team-start-btn')) $('team-start-btn').onclick = () => wsSend({ t: 'start' });
+}
 // ===== 联机传输 =====
 function setNote(text, cls) {
   const el = $('net-note');
@@ -763,6 +1241,8 @@ function scheduleReconnect() {
 
 // ===== 联机状态同步 =====
 function applyRoom(msg) {
+  if (msg.kind === 'team') { applyTeamRoom(msg); return; }
+  online.kind = 'duel';
   online.code = msg.code; online.token = msg.token; online.seat = msg.seat;
   online.meName = msg.name || online.meName || '玩家';
   online.opponent = msg.opponent;
@@ -821,11 +1301,23 @@ function replayHistory() {
   for (let i = online.loggedCount; i < online.history.length; i++) {
     const h = online.history[i];
     online.round = h.round;
-    const lines = describeRound(h.moves, h.events, online.seat, online.opponent ? (online.opponent.nickname || online.opponent.account) : '对手');
+    const lines = online.kind === 'team'
+      ? describeTeamRound(h, online.side, teamProfiles(online.game), online.seat)
+      : describeRound(h.moves, h.events, online.seat, online.opponent ? (online.opponent.nickname || online.opponent.account) : '对手');
     addLog('', lines.join('<br>'));
   }
   if (online.history.length > online.loggedCount) online.loggedCount = online.history.length;
   const last = online.history[online.history.length - 1];
+  if (online.kind === 'team') {
+    if (online.phase === 'over' && last && last.over) {
+      const win = last.winner;
+      const text = win === null ? '平局' : (win === 'draw' ? '平局 · 双方全灭' : (win === online.side ? '搓团胜利！' : '搓团失败'));
+      const cls = win === null || win === 'draw' ? 'draw' : (win === online.side ? 'win' : 'lose');
+      if (!$('again')) showBanner(text, cls, true);
+      $('again').onclick = () => { $('again').disabled = true; $('again').textContent = '等待队友…'; wsSend({ t: 'again' }); };
+    } else if (online.phase === 'playing') { $('banner').innerHTML = ''; }
+    return;
+  }
   if (online.phase === 'over' && last && last.over) {
     let text, cls;
     const me = online.seat, opp = online.opponent ? (online.opponent.nickname || online.opponent.account) : '对手';
@@ -858,6 +1350,10 @@ function handleServer(msg) {
       if (msg.state) online.game = msg.state;
       online.phase = msg.over ? 'over' : 'playing';
       online.pendingMe = false;
+      if (online.kind === 'team') {
+        online.stage = 'target'; online.targets = null; online.selectedTarget = null;
+        online.selectedMove = null;
+      }
       online.msLeft = msg.msLeft;
       online.round = msg.state ? msg.state.round : online.round;
       if (msg.over) refreshAccount();
@@ -866,6 +1362,14 @@ function handleServer(msg) {
       return;
     }
     case 'rematch': {
+      if (online.kind === 'team') {
+        online.history = []; online.loggedCount = 0; online.pendingMe = false; online.stage = 'target';
+        online.phase = 'playing'; online.startedForGame = true; online.targets = null; online.selectedTarget = null;
+        $('log').innerHTML = ''; $('banner').innerHTML = '';
+        addLog('r', '新一局搓团开始，前 10 秒选目标，后 5 秒选技能。');
+        render();
+        return;
+      }
       online.history = []; online.loggedCount = 0; online.pendingMe = false;
       online.phase = 'playing'; online.startedForGame = true;
       $('log').innerHTML = ''; $('banner').innerHTML = '';
@@ -904,21 +1408,21 @@ function resetTimer(ms) {
 }
 function updateTimerUI() {
   const el = $('timer');
-  const show = online.mode === 'online' && online.active && online.phase === 'playing' && !!online.opponent && online.opponent.connected && !online.paused;
+  const show = online.mode === 'online' && online.active && online.phase === 'playing' && (online.kind === 'team' || (!!online.opponent && online.opponent.connected)) && !online.paused;
   el.hidden = !show;
   if (!show) {
     el.classList.remove('low');
-    $('timer-num').textContent = '';
+    $('timer-num').textContent = '00:10';
     $('timer-fill').style.width = '0%';
     return;
   }
   if (!timerBase) timerBase = { ms: online.msLeft != null ? online.msLeft : online.roundMs, at: performance.now() };
   const left = Math.max(0, timerBase.ms - (performance.now() - timerBase.at));
   const secs = left / 1000;
-  $('timer-num').textContent = secs.toFixed(1);
-  $('timer-fill').style.width = Math.max(0, Math.min(100, left / (online.roundMs || 10000) * 100)) + '%';
-  el.classList.toggle('low', secs <= 3);
-  el.setAttribute('aria-label', '剩余 ' + secs.toFixed(1) + ' 秒');
+  $('timer-num').textContent = fmtClock(left);
+  $('timer-fill').style.width = Math.max(0, Math.min(100, left / ((online.kind === 'team' ? online.stageMs : online.roundMs) || 10000) * 100)) + '%';
+  el.classList.toggle('low', left <= 3000);
+  el.setAttribute('aria-label', '剩余 ' + fmtClock(left));
 }
 setInterval(updateTimerUI, 100);
 
@@ -928,11 +1432,19 @@ function renderOnlineChrome() {
   $('online-panel').hidden = !inOnline;
   $('online-entry').hidden = online.active;
   $('online-room').hidden = !online.active;
+  if (inOnline && online.kind === 'team') {
+    $('bottom-info').hidden = true;
+    $('bottom-online').hidden = online.active;
+    $('bottom-room').hidden = !online.active;
+    setDock('bottom-online-tab');
+    if (online.active) renderLobby();
+    return;
+  }
   if (inOnline && online.active && online.phase === 'over' && online.againMe && !online.againOpp && online.opponent && online.opponentConnected) {
     setNote('已请求再来一局，等待对方确认…', '');
   }
   if (!inOnline) {
-    $('foot-text').textContent = '回合结算 · 双方同时出招';
+    $('foot-text').textContent = '选择出招';
     $('bottom-info').hidden = false;
     $('bottom-online').hidden = true;
     $('bottom-room').hidden = true;
@@ -946,7 +1458,7 @@ function renderOnlineChrome() {
     else if (online.phase === 'over') foot = '本局结束';
     else if (online.paused || (online.opponent && !online.opponentConnected)) foot = '对手掉线 · 计时暂停';
     else if (online.pendingMe) foot = '已出招 · 等对方选择';
-    else foot = '10 秒内出招 · 同时揭晓';
+    else foot = '选择出招';
   } else foot = '创建或加入房间开始联机';
   $('foot-text').textContent = foot;
   $('bottom-info').hidden = true;
@@ -975,8 +1487,10 @@ function sendMove(key) {
 }
 
 function resetRoom() {
-  online.active = false; online.code = null; online.token = null; online.seat = null;
+  online.active = false; online.kind = 'duel'; online.code = null; online.token = null; online.seat = null;
   online.game = null; online.phase = 'waiting'; online.pendingMe = false; online.opponent = null;
+  online.units = []; online.targets = null; online.yourTarget = null; online.yourPending = false;
+  online.lobby = false; online.host = null; online.side = null; online.stage = 'target'; online.selectedTarget = null;
   online.me = null; online.opponentConnected = false;
   online.history = []; online.loggedCount = 0; online.msLeft = null; online.paused = false;
   online.round = 0; online.againMe = false; online.againOpp = false; online.startedForGame = false;
@@ -989,8 +1503,16 @@ function resetRoom() {
   render();
 }
 
+function syncModeTabs() {
+  const teamOn = !!team.singleOn;
+  const duelTab = $('single-duel-tab'), teamTab = $('single-team-tab'), sizeLabel = $('team-size-label');
+  if (duelTab) duelTab.setAttribute('aria-selected', String(!teamOn));
+  if (teamTab) teamTab.setAttribute('aria-selected', String(teamOn));
+  if (sizeLabel) sizeLabel.hidden = !teamOn;
+}
+
 async function createRoom() {
-  if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-sheet'); return; }
+  if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-page'); return; }
   online.intentional = false;
   online.meName = user.account ? user.account.nickname : guest.name;
   try { await ensureSocket(); } catch (e) { setNote('无法连接服务器，请稍后再试。', 'bad'); return; }
@@ -999,10 +1521,12 @@ async function createRoom() {
     try { await ensureSocket(); } catch (e) { setNote('无法连接服务器，请稍后再试。', 'bad'); return; }
   }
   setNote('正在创建房间…', '');
-  wsSend({ t: 'create', name: online.meName, session: guest.active ? '' : user.token });
+  const kind = $('online-kind').value === 'team' ? 'team' : 'duel';
+  online.kind = kind;
+  wsSend({ t: 'create', kind, name: online.meName, session: guest.active ? '' : user.token });
 }
 async function joinRoom() {
-  if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-sheet'); return; }
+  if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-page'); return; }
   const code = $('join-code').value.trim().toUpperCase();
   if (!/^[A-Z0-9]{4,6}$/.test(code)) { setNote('请输入 4 位房间码。', 'bad'); return; }
   online.intentional = false;
@@ -1023,6 +1547,7 @@ function leaveRoom() {
 function switchMode(mode) {
   if (online.mode === mode) return;
   if (online.mode === 'online' && (online.active || online.token)) leaveRoom();
+  pageSwitchBlur();
   online.mode = mode;
   closeDiff();
   if (mode === 'online') {
@@ -1056,11 +1581,30 @@ function switchMode(mode) {
 }
 
 $('bottom-play').onclick = () => switchMode('single');
-$('bottom-online-tab').onclick = () => { if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-sheet'); return; } switchMode('online'); };
-$('bottom-info-tab').onclick = () => openSheet('info-sheet');
-$('bottom-info-tab-dock').onclick = () => openSheet('info-sheet');
-$('bottom-account-tab').onclick = () => { renderAccountPage(); openSheet('account-sheet'); };
-$('nav-info').onclick = () => openSheet('info-sheet');
+$('single-duel-tab').onclick = () => {
+  if (online.mode !== 'single') switchMode('single');
+  const wasTeam = team.singleOn;
+  team.singleOn = false; team.active = false; team.deadline = null; stopTeamAuto();
+  syncModeTabs();
+  if (wasTeam) pageSwitchBlur();
+  fresh();
+};
+$('single-team-tab').onclick = () => {
+  if (online.mode !== 'single') switchMode('single');
+  team.singleOn = true;
+  syncModeTabs();
+  pageSwitchBlur();
+  freshTeam();
+};
+$('team-size').onchange = () => { team.size = Number($('team-size').value) || 2; if (team.singleOn) freshTeam(); };
+try { const st = Number(localStorage.getItem('cuoshou_team_size')); if (st >= 1 && st <= 6) { team.size = st; $('team-size').value = String(st); } } catch (e) {}
+$('team-size').addEventListener('change', () => { try { localStorage.setItem('cuoshou_team_size', String(team.size)); } catch (e) {} });
+syncModeTabs();
+$('bottom-online-tab').onclick = () => { if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-page'); return; } switchMode('online'); };
+$('bottom-info-tab').onclick = () => openSheet('info-page');
+$('bottom-info-tab-dock').onclick = () => openSheet('info-page');
+$('bottom-account-tab').onclick = () => { renderAccountPage(); openSheet('account-page'); };
+$('nav-info').onclick = () => openSheet('info-page');
 $('create-room').onclick = createRoom;
 $('join-room').onclick = joinRoom;
 $('join-code').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });

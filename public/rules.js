@@ -114,3 +114,189 @@ export function resolveRound(state, pKey, aKey) {
   if (!s.over) s.round++;
   return { next: s, events, over: s.over, winner: s.winner };
 }
+
+// ===== 搓团（团队对战）规则 =====
+// 每方最多 6 个角色单位；id 例如 A1..A6 / B1..B6；状态可直接 JSON 序列化。
+export const TEAM_MAX = 6;
+export const TARGET_MS = 10000;
+export const SKILL_MS = 5000;
+
+export function newTeamGame(sides = { A: [], B: [] }) {
+  const units = {};
+  for (const side of ['A', 'B']) {
+    for (const id of (sides[side] || [])) units[id] = { side, qi: 0, ban: 0, defBan: 0, alive: true };
+  }
+  return {
+    round: 1,
+    sides: { A: [...(sides.A || [])], B: [...(sides.B || [])] },
+    units, over: false, winner: null,
+  };
+}
+
+export function canUseTeam(game, unitId, key) {
+  const m = MOVES[key];
+  const u = game && game.units && game.units[unitId];
+  if (!m || !u || !u.alive) return false;
+  if (m.cost > 0 && u.qi < m.cost) return false;
+  if (key === 'smallShield' && game.round <= u.ban) return false;
+  if ((key === 'smallShield' || key === 'fence') && game.round <= (u.defBan || 0)) return false;
+  return true;
+}
+
+export function teamTargets(game, unitId) {
+  const u = game && game.units && game.units[unitId];
+  if (!u || !u.alive) return [];
+  const enemy = u.side === 'A' ? 'B' : 'A';
+  return (game.sides[enemy] || []).filter(id => game.units[id] && game.units[id].alive);
+}
+
+const otherSide = side => (side === 'A' ? 'B' : 'A');
+const teamClamp = v => Math.max(-3, Math.min(CAP, v));
+
+// 团队攻击对防御的判定：'hit' 命中（致死）| 'break' 破盾（不致死，禁小盾3回合）| 'blocked' 被挡
+function teamOutcome(atkKey, defKey) {
+  if (atkKey === 'smallWave') return (defKey === 'smallShield' || defKey === 'fence') ? 'blocked' : 'hit';
+  if (atkKey === 'bigWave') {
+    if (defKey === 'smallShield') return 'break';
+    if (defKey === 'fence') return 'blocked';
+    return 'hit';
+  }
+  if (atkKey === 'gun') return defKey === 'fence' ? 'blocked' : 'hit';
+  return 'none';
+}
+
+// 结算搓团一回合。actions: { [unitId]: { target, move } }，缺省/非法动作按默认补齐
+//（目标默认第一个存活敌人，招式默认攒气）。不修改传入 game。
+export function applyTeamRound(game, actions) {
+  const s = {
+    round: game.round,
+    sides: { A: [...game.sides.A], B: [...game.sides.B] },
+    units: Object.fromEntries(Object.entries(game.units).map(([k, u]) => [k, { ...u }])),
+    over: false, winner: null,
+  };
+  const events = [];
+  const alive = id => !!(s.units[id] && s.units[id].alive);
+  const sideIds = side => (s.sides[side] || []).filter(alive);
+  const enemiesOf = id => sideIds(otherSide(s.units[id].side));
+  const allIds = [...sideIds('A'), ...sideIds('B')];
+
+  // 1. 标准化动作
+  const act = {};
+  for (const id of allIds) {
+    const raw = (actions && actions[id]) || {};
+    const move = (MOVES[raw.move] && canUseTeam(game, id, raw.move)) ? raw.move : 'charge';
+    const en = enemiesOf(id);
+    let target = raw.target;
+    if (!en.includes(target)) target = en[0] || null;
+    act[id] = { target, move };
+  }
+
+  // 2. 扣气
+  for (const id of allIds) {
+    s.units[id].qi = teamClamp(s.units[id].qi - MOVES[act[id].move].cost);
+  }
+
+  const cancelled = new Set();
+  const clashLosers = new Set();
+  const clashZero = new Set();
+  const deaths = new Map(); // id -> [{ cause, by }]
+  const markDeath = (id, cause, by) => {
+    if (!deaths.has(id)) deaths.set(id, []);
+    deaths.get(id).push({ cause, by });
+  };
+
+  // 3. 互为目标且都出攻击：对撞
+  for (let i = 0; i < allIds.length; i++) {
+    for (let j = i + 1; j < allIds.length; j++) {
+      const x = allIds[i], y = allIds[j];
+      if (!ATTACKS.includes(act[x].move) || !ATTACKS.includes(act[y].move)) continue;
+      if (act[x].target !== y || act[y].target !== x) continue;
+      if (act[x].move === act[y].move) {
+        cancelled.add(x + '->' + y); cancelled.add(y + '->' + x);
+        clashZero.add(x); clashZero.add(y);
+        events.push({ type: 'teamClash', a: x, b: y, move: act[x].move });
+      } else {
+        const xWins = MOVES[act[x].move].cost > MOVES[act[y].move].cost;
+        const winner = xWins ? x : y, loser = xWins ? y : x;
+        cancelled.add(loser + '->' + winner);
+        clashLosers.add(loser);
+        events.push({ type: 'powerClash', by: winner, target: loser, win: act[winner].move, lose: act[loser].move });
+        markDeath(loser, 'attack', winner);
+      }
+    }
+  }
+
+  // 4. 攻击命中/格挡/破盾
+  for (const id of allIds) {
+    const a = act[id];
+    if (!ATTACKS.includes(a.move) || !a.target) continue;
+    if (cancelled.has(id + '->' + a.target)) continue;
+    if (clashLosers.has(id)) continue; // 对撞判负者攻击作废
+    const t = a.target;
+    const def = act[t].move;
+    const r = teamOutcome(a.move, def);
+    if (r === 'blocked') {
+      events.push({ type: 'blocked', by: id, move: a.move, target: t, def });
+    } else if (r === 'break') {
+      s.units[t].ban = s.round + 3;
+      events.push({ type: 'shieldBreak', by: id, target: t });
+    } else if (r === 'hit') {
+      events.push({ type: 'hit', by: id, move: a.move, target: t });
+      markDeath(t, 'attack', id);
+    }
+  }
+
+  // 5. 剁：目标出偷则目标死亡（防具不挡剁）
+  const chopVictims = new Set();
+  for (const id of allIds) {
+    if (act[id].move !== 'chop' || !act[id].target) continue;
+    const t = act[id].target;
+    if (act[t].move === 'steal') {
+      chopVictims.add(t);
+      events.push({ type: 'chopKill', by: id, target: t });
+      markDeath(t, 'chop', id);
+    }
+  }
+
+  // 6. 偷/攒气：偷只对目标攒气生效；被剁的偷方偷不到；多个偷方各自 +2，目标本次攒气 +0
+  const stolenCharge = new Set();
+  for (const id of allIds) {
+    if (act[id].move !== 'steal') continue;
+    const t = act[id].target;
+    if (!t) { events.push({ type: 'steal', by: id, target: null, gained: 0 }); continue; }
+    const gained = (act[t].move === 'charge' && !chopVictims.has(id)) ? 2 : 0;
+    if (gained) {
+      s.units[id].qi = teamClamp(s.units[id].qi + 2);
+      stolenCharge.add(t);
+    }
+    events.push({ type: 'steal', by: id, target: t, gained });
+  }
+  for (const id of allIds) {
+    if (act[id].move !== 'charge') continue;
+    if (stolenCharge.has(id)) {
+      events.push({ type: 'chargeBlocked', by: id });
+    } else {
+      s.units[id].qi = teamClamp(s.units[id].qi + 1);
+      events.push({ type: 'charge', by: id });
+    }
+  }
+  for (const id of clashZero) s.units[id].qi = 0;
+
+  // 7. 死亡结算
+  for (const [id, causes] of deaths) {
+    if (!s.units[id].alive) continue;
+    s.units[id].alive = false;
+    events.push({ type: 'death', unit: id, cause: causes[0].cause, by: causes[0].by });
+  }
+
+  // 8. 胜负：一方全灭则对方胜；双方全灭平局
+  const aLeft = sideIds('A').length, bLeft = sideIds('B').length;
+  if (aLeft === 0 || bLeft === 0) {
+    s.over = true;
+    if (aLeft === 0 && bLeft === 0) { s.winner = 'draw'; events.push({ type: 'bothEmpty' }); }
+    else { s.winner = aLeft > 0 ? 'A' : 'B'; events.push({ type: 'win', side: s.winner }); }
+  } else {
+    s.round++;
+  }
+  return { next: s, events, over: s.over, winner: s.winner };
+}

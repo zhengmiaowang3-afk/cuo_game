@@ -1,7 +1,7 @@
 {
   "name": "搓手对战",
   "short_name": "搓手对战",
-  "description": "攒气、出招、见招拆招。支持单人对战 AI 和好友联机房间。",
+  "description": "攒气、出招、见招拆招。支持单人对战 AI、搓团团队对战和好友联机房间。",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",
