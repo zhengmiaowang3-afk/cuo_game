@@ -1,6 +1,6 @@
-# 搓手对战 · 联机版 v1.4.9
+# 搓手对战 · 联机版 v1.5.0
 
-搓手对战网页游戏：经典 1v1 与「搓团」团队对战（每方最多 6 人）。联机房间支持房主开始、自由换队；搓团每回合先 10 秒选目标、再 5 秒选技能。
+搓手对战网页游戏：经典 1v1 与「搓团」团队对战（每方最多 6 人）。联机房间支持房主开始、自由换队；搓团每回合先 10 秒选目标、再 5 秒选技能。账户页可查看 UID、搜索添加好友、实时聊天（不保存记录）并邀请在线好友对战或搓团。
 
 ## 运行
 
@@ -18,6 +18,13 @@ npm test
 设置环境变量 `DATABASE_URL`（Neon 的连接串，带 `?sslmode=require`）后，账户、头像、战绩、登录 token 会存到 Postgres 的 `cuoshou_accounts` 表，Render 免费实例休眠/重启也不会丢；第一次启动会自动建表。
 
 不设 `DATABASE_URL` 时回退到本地 `data/users.json` + `data/avatars/` 文件存储；连不上数据库时也会自动回退并打印警告，网站不会挂。
+
+## v1.5.0 更新（好友、实时聊天与游戏邀请）
+
+- 账户页显示自己的 UID（可一键复制），支持按 UID 搜索玩家、发送 / 同意 / 拒绝好友申请、删除好友；好友列表与申请记录在 JSON 文件与 Postgres 中持久化
+- 好友之间实时聊天：消息只经 WebSocket 转发，不落库、不写 localStorage，刷新或断线后清空
+- 在线好友可一键邀请「对战 / 搓团」：发送方自动创建房间并带上房间码，接收方收到顶部邀请通知，一键加入房间
+- 新增接口：`POST /api/friend/search`、`/api/friend/request`、`/api/friend/accept`、`/api/friend/decline`、`POST /api/friend/remove`；WebSocket 新增 `hello`、`chat`、`invite` 消息
 
 ## v1.4.9 更新（图标统一为 SVG）
 

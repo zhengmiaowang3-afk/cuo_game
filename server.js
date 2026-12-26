@@ -39,6 +39,8 @@ let saveChain = Promise.resolve();
 const SCHEMA_SQL = [
   "CREATE TABLE IF NOT EXISTS cuoshou_accounts (uid TEXT PRIMARY KEY, account TEXT NOT NULL, account_lc TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, pwd TEXT NOT NULL, nickname TEXT NOT NULL, class_name TEXT NOT NULL, real_name TEXT NOT NULL, avatar_mime TEXT NOT NULL DEFAULT '', avatar_data BYTEA, ai_played INT NOT NULL DEFAULT 0, ai_wins INT NOT NULL DEFAULT 0, online_played INT NOT NULL DEFAULT 0, online_wins INT NOT NULL DEFAULT 0, tokens JSONB NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friends JSONB NOT NULL DEFAULT '[]'",
+  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friend_reqs JSONB NOT NULL DEFAULT '[]'",
   'DROP INDEX IF EXISTS cuoshou_accounts_name_idx',
   "CREATE UNIQUE INDEX IF NOT EXISTS cuoshou_accounts_name_idx ON cuoshou_accounts (class_name, real_name) WHERE class_name <> '' AND real_name <> ''",
 ];
@@ -50,6 +52,8 @@ function rowToAccount(r) {
     avatarMime: r.avatar_mime || '', avatarData: av,
     avatar: av ? '/avatars/' + r.uid + (AVATAR_MIME[r.avatar_mime] || '.png') : '',
     title: r.title || '',
+    friends: Array.isArray(r.friends) ? r.friends : [],
+    friendReqs: Array.isArray(r.friend_reqs) ? r.friend_reqs : [],
     stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0 },
     tokens: Array.isArray(r.tokens) ? r.tokens : [],
   };
@@ -81,6 +85,7 @@ async function initStorage() {
   if (!pool) {
     try { accounts = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); if (!Array.isArray(accounts)) accounts = []; } catch { accounts = []; }
   }
+  for (const a of accounts) { if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = []; }
 }
 await initStorage();
 async function persistAccounts() {
@@ -92,14 +97,14 @@ async function persistAccounts() {
   }
   for (const a of accounts) {
     await pool.query(
-      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ' +
+      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ' +
       'ON CONFLICT (uid) DO UPDATE SET account=$2, account_lc=$3, salt=$4, pwd=$5, nickname=$6, class_name=$7, real_name=$8, ' +
-      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16',
+      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18',
       [a.uid, a.account, a.account.toLowerCase(), a.salt, a.pwd, a.nickname, a.className, a.realName,
        a.avatarMime || '', a.avatarData || null,
        a.stats.aiPlayed, a.stats.aiWins, a.stats.onlinePlayed, a.stats.onlineWins,
-       JSON.stringify(a.tokens || []), a.title || ''],
+       JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || [])],
     );
   }
 }
@@ -162,6 +167,16 @@ function publicAccount(a) {
     autoTitle: titleOf(a), customTitle: a.title || '',
     unlockedTitles: unlockedTitles(a),
     stats: { aiPlayed: a.stats.aiPlayed, aiWins: a.stats.aiWins, onlinePlayed: a.stats.onlinePlayed, onlineWins: a.stats.onlineWins },
+    friends: Array.isArray(a.friends) ? a.friends : [],
+    friendReqs: Array.isArray(a.friendReqs) ? a.friendReqs : [],
+  };
+}
+// 好友的对外信息（不含邮箱、密码、令牌等隐私字段）
+function friendCard(acc, online = false) {
+  if (!acc) return null;
+  return {
+    uid: acc.uid, nickname: acc.nickname, avatar: acc.avatar || '',
+    title: currentTitle(acc), online: !!online,
   };
 }
 const TITLES = [
@@ -241,7 +256,7 @@ async function handleApi(req, res, url) {
       const a = {
         uid, account: v.account, salt, pwd: hashPwd(v.password, salt),
         nickname: v.nickname, className: v.className, realName: v.realName,
-        avatar: '', avatarMime: '', avatarData: null, title: '',
+        avatar: '', avatarMime: '', avatarData: null, title: '', friends: [], friendReqs: [],
         stats: { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 }, tokens: [],
       };
       if (msg.avatar) applyAvatar(a, msg.avatarMime, msg.avatar);
@@ -296,6 +311,75 @@ async function handleApi(req, res, url) {
       if (want && TITLES.some(x => x.name === want) && !unlocked.includes(want)) { httpJson(res, 400, { ok: false, error: '该称号尚未解锁。' }); return true; }
       me.title = want;
       await saveAccounts();
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/friend/search' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 4096));
+      const q = cleanText(msg.uid, 32);
+      if (!q) { httpJson(res, 400, { ok: false, error: '请输入好友 UID。' }); return true; }
+      const target = accounts.find(a => a.uid === q);
+      if (!target) { httpJson(res, 404, { ok: false, error: '找不到这个 UID。' }); return true; }
+      if (target.uid === me.uid) { httpJson(res, 400, { ok: false, error: '这是你自己的 UID。' }); return true; }
+      const isFriend = (me.friends || []).includes(target.uid);
+      const requested = (target.friendReqs || []).includes(me.uid);
+      httpJson(res, 200, { ok: true, user: { ...friendCard(target), isFriend, requested, incoming: (me.friendReqs || []).includes(target.uid) } });
+      return true;
+    }
+    if (p === '/api/friend/request' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 4096));
+      const q = cleanText(msg.uid, 32);
+      const target = accounts.find(a => a.uid === q);
+      if (!target) { httpJson(res, 404, { ok: false, error: '找不到这个 UID。' }); return true; }
+      if (target.uid === me.uid) { httpJson(res, 400, { ok: false, error: '不能添加自己。' }); return true; }
+      if (!Array.isArray(me.friends)) me.friends = []; if (!Array.isArray(target.friendReqs)) target.friendReqs = [];
+      if (me.friends.includes(target.uid)) { httpJson(res, 400, { ok: false, error: '你们已经是好友了。' }); return true; }
+      if (target.friendReqs.includes(me.uid)) { httpJson(res, 400, { ok: false, error: '已发送过好友申请，等待对方同意。' }); return true; }
+      if ((me.friendReqs || []).includes(target.uid)) {
+        // 对方也申请过：互相申请视为直接成为好友
+        acceptFriend(me, target);
+        httpJson(res, 200, { ok: true, accepted: true });
+        return true;
+      }
+      target.friendReqs.push(me.uid);
+      saveAccounts();
+      pushToAccount(target.uid, { t: 'friendRequest', from: friendCard(me) });
+      sendSocial(target.uid);
+      httpJson(res, 200, { ok: true });
+      return true;
+    }
+    if (p === '/api/friend/accept' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 4096));
+      const from = accounts.find(a => a.uid === cleanText(msg.uid, 32));
+      if (!from || !(me.friendReqs || []).includes(from.uid)) { httpJson(res, 400, { ok: false, error: '没有待同意的好友申请。' }); return true; }
+      acceptFriend(me, from);
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/friend/decline' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 4096));
+      const uid = cleanText(msg.uid, 32);
+      me.friendReqs = (me.friendReqs || []).filter(id => id !== uid);
+      saveAccounts();
+      sendSocial(me.uid);
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/friend/remove' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 4096));
+      const uid = cleanText(msg.uid, 32);
+      me.friends = (me.friends || []).filter(id => id !== uid);
+      const otherAcc = accounts.find(a => a.uid === uid);
+      if (otherAcc) { otherAcc.friends = (otherAcc.friends || []).filter(id => id !== me.uid); otherAcc.friendReqs = (otherAcc.friendReqs || []).filter(id => id !== me.uid); }
+      me.friendReqs = (me.friendReqs || []).filter(id => id !== uid);
+      saveAccounts();
+      sendSocial(me.uid);
+      if (otherAcc) sendSocial(otherAcc.uid);
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
       return true;
     }
@@ -388,6 +472,104 @@ const avatarDir = path.join(DATA_DIR, 'avatars');
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 const rooms = new Map();
+// ===== 好友 / 聊天 / 邀请（聊天记录只在内存转发，不保存） =====
+const socketsByUid = new Map();
+function acceptFriend(me, other) {
+  if (!Array.isArray(me.friends)) me.friends = []; if (!Array.isArray(other.friends)) other.friends = [];
+  if (!me.friends.includes(other.uid)) me.friends.push(other.uid);
+  if (!other.friends.includes(me.uid)) other.friends.push(me.uid);
+  me.friendReqs = (me.friendReqs || []).filter(id => id !== other.uid);
+  other.friendReqs = (other.friendReqs || []).filter(id => id !== me.uid);
+  saveAccounts();
+  pushToAccount(me.uid, { t: 'friendAdded', friend: friendCard(other) });
+  pushToAccount(other.uid, { t: 'friendAdded', friend: friendCard(me) });
+  sendSocial(me.uid);
+  sendSocial(other.uid);
+}
+function accountBySession(session) {
+  if (typeof session !== 'string' || !session) return null;
+  return accounts.find(a => (a.tokens || []).includes(session)) || null;
+}
+function bindSocial(ws, session) {
+  unbindSocial(ws);
+  const acc = accountBySession(session);
+  if (!acc) { send(ws, { t: 'social', ok: true, uid: '', friends: [], requests: [] }); return; }
+  ws.socialUid = acc.uid; ws.sessionToken = session;
+  let set = socketsByUid.get(acc.uid);
+  if (!set) { set = new Set(); socketsByUid.set(acc.uid, set); }
+  set.add(ws);
+  send(ws, socialView(acc));
+  broadcastFriendStatus(acc.uid, true);
+}
+function unbindSocial(ws) {
+  const uid = ws.socialUid;
+  if (!uid) return;
+  const set = socketsByUid.get(uid);
+  if (set) { set.delete(ws); if (!set.size) socketsByUid.delete(uid); }
+  ws.socialUid = null; ws.sessionToken = '';
+  if (!socketsByUid.has(uid)) broadcastFriendStatus(uid, false);
+}
+function pushToAccount(uid, obj) {
+  const set = socketsByUid.get(uid); if (!set) return;
+  for (const ws of set) send(ws, obj);
+}
+function isOnlineUid(uid) { return socketsByUid.has(uid); }
+function friendCardsFor(acc) {
+  const out = [];
+  for (const uid of (acc.friends || [])) {
+    const f = accounts.find(a => a.uid === uid);
+    if (f) out.push(friendCard(f, isOnlineUid(uid)));
+  }
+  return out;
+}
+function requestCardsFor(acc) {
+  const out = [];
+  for (const uid of (acc.friendReqs || [])) {
+    const f = accounts.find(a => a.uid === uid);
+    if (f) out.push(friendCard(f, isOnlineUid(uid)));
+  }
+  return out;
+}
+function socialView(acc) {
+  return { t: 'social', ok: true, uid: acc.uid, friends: friendCardsFor(acc), requests: requestCardsFor(acc) };
+}
+function sendSocial(uid) {
+  const acc = accounts.find(a => a.uid === uid); if (!acc) return;
+  pushToAccount(uid, socialView(acc));
+}
+function broadcastFriendStatus(uid, online) {
+  const acc = accounts.find(a => a.uid === uid); if (!acc) return;
+  for (const fid of (acc.friends || [])) pushToAccount(fid, { t: 'friendStatus', uid, online: !!online });
+}
+function areFriends(uidA, uidB) {
+  const a = accounts.find(x => x.uid === uidA), b = accounts.find(x => x.uid === uidB);
+  return !!(a && b && (a.friends || []).includes(uidB) && (b.friends || []).includes(uidA));
+}
+function handleChat(ws, msg) {
+  const from = accounts.find(a => a.uid === ws.socialUid);
+  if (!from) { send(ws, { t: 'error', code: 'NOT_LOGGED_IN', message: '登录后才能聊天。' }); return; }
+  const toUid = cleanText(msg.to, 32);
+  const text = cleanText(msg.text, 300);
+  if (!toUid || !text) return;
+  if (!areFriends(from.uid, toUid)) { send(ws, { t: 'chatError', code: 'NOT_FRIEND', message: '只能和好友聊天。' }); return; }
+  const target = accounts.find(a => a.uid === toUid);
+  const payload = { t: 'chat', from: friendCard(from), fromUid: from.uid, to: toUid, text, at: Date.now() };
+  // 只实时转发给收件人，不落库、不缓存历史；发送方本地追加显示
+  pushToAccount(toUid, payload);
+}
+function handleInvite(ws, msg) {
+  const from = accounts.find(a => a.uid === ws.socialUid);
+  if (!from) { send(ws, { t: 'error', code: 'NOT_LOGGED_IN', message: '登录后才能邀请好友。' }); return; }
+  const toUid = cleanText(msg.to, 32);
+  if (!toUid || !areFriends(from.uid, toUid)) { send(ws, { t: 'chatError', code: 'NOT_FRIEND', message: '只能邀请好友。' }); return; }
+  const kind = msg.kind === 'team' ? 'team' : 'duel';
+  const code = String(msg.code || '').trim().toUpperCase();
+  const room = code ? rooms.get(code) : null;
+  if (!room || room.kind !== kind) { send(ws, { t: 'chatError', code: 'ROOM_NOT_FOUND', message: '房间不存在或已关闭，无法邀请。' }); return; }
+  if (!isOnlineUid(toUid)) { send(ws, { t: 'chatError', code: 'OFFLINE', message: '对方当前不在线。' }); return; }
+  pushToAccount(toUid, { t: 'invite', from: friendCard(from), kind, code, fromUid: from.uid });
+  send(ws, { t: 'inviteSent', to: toUid });
+}
 
 function newCode() {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -1121,6 +1303,7 @@ function handleTeamAgain(ws) {
 
 wss.on('connection', ws => {
   ws.meta = null;
+  ws.socialUid = null; ws.sessionToken = '';
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', raw => {
@@ -1142,10 +1325,13 @@ wss.on('connection', ws => {
       case 'move': if (ws.meta?.room?.kind === 'team') handleTeamMove(ws, msg); else handleMove(ws, msg); break;
       case 'again': if (ws.meta?.room?.kind === 'team') handleTeamAgain(ws); else handleAgain(ws); break;
       case 'leave': handleGone(ws, { immediate: true }); break;
+      case 'hello': bindSocial(ws, msg.session); break;
+      case 'chat': handleChat(ws, msg); break;
+      case 'invite': handleInvite(ws, msg); break;
       default: send(ws, { t: 'error', code: 'UNKNOWN', message: '未知消息。' });
     }
   });
-  ws.on('close', () => handleGone(ws, { immediate: false }));
+  ws.on('close', () => { unbindSocial(ws); handleGone(ws, { immediate: false }); });
   ws.on('error', () => {});
 });
 
