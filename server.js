@@ -41,7 +41,6 @@ const SCHEMA_SQL = [
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friends JSONB NOT NULL DEFAULT '[]'",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friend_reqs JSONB NOT NULL DEFAULT '[]'",
-  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS online_seconds BIGINT NOT NULL DEFAULT 0",
   'DROP INDEX IF EXISTS cuoshou_accounts_name_idx',
   "CREATE UNIQUE INDEX IF NOT EXISTS cuoshou_accounts_name_idx ON cuoshou_accounts (class_name, real_name) WHERE class_name <> '' AND real_name <> ''",
 ];
@@ -55,7 +54,7 @@ function rowToAccount(r) {
     title: r.title || '',
     friends: Array.isArray(r.friends) ? r.friends : [],
     friendReqs: Array.isArray(r.friend_reqs) ? r.friend_reqs : [],
-    stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0, onlineSeconds: Number(r.online_seconds) || 0 },
+    stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0 },
     tokens: Array.isArray(r.tokens) ? r.tokens : [],
   };
 }
@@ -86,11 +85,7 @@ async function initStorage() {
   if (!pool) {
     try { accounts = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); if (!Array.isArray(accounts)) accounts = []; } catch { accounts = []; }
   }
-  for (const a of accounts) {
-    if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = [];
-    if (!a.stats || typeof a.stats !== 'object') a.stats = { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
-    if (typeof a.stats.onlineSeconds !== 'number' || !isFinite(a.stats.onlineSeconds)) a.stats.onlineSeconds = 0;
-  }
+  for (const a of accounts) { if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = []; }
 }
 await initStorage();
 async function persistAccounts() {
@@ -102,15 +97,14 @@ async function persistAccounts() {
   }
   for (const a of accounts) {
     await pool.query(
-      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs, online_seconds) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) ' +
+      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ' +
       'ON CONFLICT (uid) DO UPDATE SET account=$2, account_lc=$3, salt=$4, pwd=$5, nickname=$6, class_name=$7, real_name=$8, ' +
-      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18, online_seconds=$19',
+      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18',
       [a.uid, a.account, a.account.toLowerCase(), a.salt, a.pwd, a.nickname, a.className, a.realName,
        a.avatarMime || '', a.avatarData || null,
        a.stats.aiPlayed, a.stats.aiWins, a.stats.onlinePlayed, a.stats.onlineWins,
-       JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || []),
-       a.stats.onlineSeconds || 0],
+       JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || [])],
     );
   }
 }
@@ -172,7 +166,7 @@ function publicAccount(a) {
     avatar: a.avatar || '', title: currentTitle(a),
     autoTitle: titleOf(a), customTitle: a.title || '',
     unlockedTitles: unlockedTitles(a),
-    stats: { aiPlayed: a.stats.aiPlayed, aiWins: a.stats.aiWins, onlinePlayed: a.stats.onlinePlayed, onlineWins: a.stats.onlineWins, onlineSeconds: liveOnlineSeconds(a) },
+    stats: { aiPlayed: a.stats.aiPlayed, aiWins: a.stats.aiWins, onlinePlayed: a.stats.onlinePlayed, onlineWins: a.stats.onlineWins },
     friends: Array.isArray(a.friends) ? a.friends : [],
     friendReqs: Array.isArray(a.friendReqs) ? a.friendReqs : [],
   };
@@ -190,11 +184,10 @@ function winRate(played, wins) {
   return played > 0 ? Math.round((wins / played) * 1000) / 10 : 0;
 }
 function profileStats(a) {
-  const s = a.stats || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0, onlineSeconds: 0 };
+  const s = a.stats || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
   return {
     aiPlayed: s.aiPlayed || 0, aiWins: s.aiWins || 0, aiWinRate: winRate(s.aiPlayed || 0, s.aiWins || 0),
     onlinePlayed: s.onlinePlayed || 0, onlineWins: s.onlineWins || 0, onlineWinRate: winRate(s.onlinePlayed || 0, s.onlineWins || 0),
-    onlineSeconds: liveOnlineSeconds(a),
   };
 }
 function relationTo(acc, viewer) {
@@ -214,11 +207,10 @@ function publicProfile(acc, viewer) {
   };
 }
 function leaderboard(kind, viewer) {
-  // ai / online 按获胜次数排名；time 按累计在线时长排名
-  const kindKey = kind === 'online' ? 'onlineWins' : (kind === 'time' ? 'onlineSeconds' : 'aiWins');
+  const key = kind === 'online' ? 'onlineWins' : 'aiWins';
   const list = accounts.slice().sort((a, b) => {
     const sa = profileStats(a), sb = profileStats(b);
-    return (sb[kindKey] - sa[kindKey]) || (sb.onlineWins + sb.aiWins - sa.onlineWins - sa.aiWins)
+    return (sb[key] - sa[key]) || (sb.onlineWins + sb.aiWins - sa.onlineWins - sa.aiWins)
       || (sb.onlinePlayed + sb.aiPlayed - sa.onlinePlayed - sa.aiPlayed)
       || String(a.nickname || '').localeCompare(String(b.nickname || ''), 'zh');
   });
@@ -362,8 +354,7 @@ async function handleApi(req, res, url) {
       return true;
     }
     if (p === '/api/leaderboard' && req.method === 'GET') {
-      const rawKind = url.searchParams.get('kind');
-      const kind = rawKind === 'online' ? 'online' : (rawKind === 'time' ? 'time' : 'ai');
+      const kind = url.searchParams.get('kind') === 'online' ? 'online' : 'ai';
       httpJson(res, 200, { ok: true, kind, entries: leaderboard(kind, me) });
       return true;
     }
@@ -537,24 +528,6 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 const rooms = new Map();
 // ===== 好友 / 聊天 / 邀请（聊天记录只在内存转发，不保存） =====
 const socketsByUid = new Map();
-// 在线时长：每个 uid 本次在线起始时刻（ms）；累计秒数保存在账号 stats.onlineSeconds
-const onlineSince = new Map();
-function liveOnlineSeconds(a) {
-  const base = (a && a.stats && a.stats.onlineSeconds) || 0;
-  const since = a ? onlineSince.get(a.uid) : null;
-  return base + (since ? Math.floor((Date.now() - since) / 1000) : 0);
-}
-// 把从 since 起已经过去的整秒数结转到账号累计在线时长，并把 since 重置为现在
-function flushOnlineSeconds(uid) {
-  const since = onlineSince.get(uid);
-  if (!since) return false;
-  const sec = Math.floor((Date.now() - since) / 1000);
-  onlineSince.set(uid, Date.now());
-  const a = accounts.find(x => x.uid === uid);
-  if (!a || sec <= 0) return false;
-  a.stats.onlineSeconds = (a.stats.onlineSeconds || 0) + sec;
-  return true;
-}
 function acceptFriend(me, other) {
   if (!Array.isArray(me.friends)) me.friends = []; if (!Array.isArray(other.friends)) other.friends = [];
   if (!me.friends.includes(other.uid)) me.friends.push(other.uid);
@@ -585,7 +558,6 @@ function bindSocial(ws, session) {
   ws.socialUid = acc.uid; ws.sessionToken = session;
   let set = socketsByUid.get(acc.uid);
   if (!set) { set = new Set(); socketsByUid.set(acc.uid, set); }
-  if (!onlineSince.has(acc.uid)) onlineSince.set(acc.uid, Date.now());
   set.add(ws);
   send(ws, socialView(acc));
   send(ws, presenceViewFor(ws));
@@ -598,12 +570,7 @@ function unbindSocial(ws) {
   const set = socketsByUid.get(uid);
   if (set) { set.delete(ws); if (!set.size) socketsByUid.delete(uid); }
   ws.socialUid = null; ws.sessionToken = '';
-  if (!socketsByUid.has(uid)) {
-    const changed = flushOnlineSeconds(uid);
-    onlineSince.delete(uid);
-    if (changed) saveAccounts();
-    broadcastFriendStatus(uid, false);
-  }
+  if (!socketsByUid.has(uid)) broadcastFriendStatus(uid, false);
 }
 function pushToAccount(uid, obj) {
   const set = socketsByUid.get(uid); if (!set) return;
@@ -1472,10 +1439,6 @@ const heartbeat = setInterval(() => {
     ws.isAlive = false;
     try { ws.ping(); } catch {}
   }
-  // 在线时长定期结转（每 30 秒），避免异常退出丢太多时长
-  let onlineDirty = false;
-  for (const uid of [...onlineSince.keys()]) { if (flushOnlineSeconds(uid)) onlineDirty = true; }
-  if (onlineDirty) saveAccounts();
   const now = Date.now();
   for (const room of [...rooms.values()]) {
     if (now - room.lastActivity > ROOM_IDLE_MS) deleteRoom(room);
