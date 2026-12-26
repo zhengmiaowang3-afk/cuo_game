@@ -47,7 +47,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans);
   color:var(--ink-2);font:600 12px var(--sans);cursor:pointer;transition:border-color .18s,color .18s,transform .15s}
 .top-nav button:hover{border-color:var(--me);color:var(--me)}
 .top-nav button:active{transform:scale(.96)}
-#theme-btn{width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:10px;
+#theme-btn{width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:10px;padding:0;
   border:1px solid var(--line);background:var(--surface);color:var(--ink-2);font-size:15px;line-height:1;cursor:pointer;transition:transform .15s,border-color .2s,color .2s}
 #theme-btn:hover{border-color:var(--me);color:var(--me)}
 #theme-btn:active{transform:scale(.92)}
@@ -62,7 +62,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans);
 .diff-btn:active{transform:scale(.96)}
 .diff-btn:focus-visible{outline:none;border-color:var(--me);box-shadow:0 0 0 3px var(--me-soft)}
 .diff-ico{color:var(--me);font-size:11px;line-height:1}
-.diff-caret{font-size:9px;color:var(--ink-3);transition:transform .22s}
+.diff-btn .ico{width:13px;height:13px}
+.diff-caret{font-size:9px;width:11px;height:11px;color:var(--ink-3);transition:transform .22s}
 .diff-pop.open .diff-caret{transform:rotate(180deg)}
 .diff-pop.open .diff-btn{border-color:var(--me);color:var(--me)}
 .diff-menu{position:absolute;top:calc(100% + 8px);right:0;z-index:30;min-width:212px;padding:6px;
@@ -98,6 +99,12 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans);
 .side.foe .who-meta b{color:var(--foe)}
 .who-sub{font-size:10px;color:var(--ink-3);line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag{flex:none;font-size:10px;color:var(--ink-3);border:1px solid var(--line);border-radius:99px;padding:1px 7px;white-space:nowrap}
+/* ---- 统一图标（线性 SVG，随文字颜色变化，替代 emoji） ---- */
+.ico{width:1em;height:1em;display:inline-block;vertical-align:-.14em;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#theme-btn .ico{width:18px;height:18px}
+#theme-btn .theme-ico-moon{display:none}
+body[data-theme="dark"] #theme-btn .theme-ico-sun{display:none}
+body[data-theme="dark"] #theme-btn .theme-ico-moon{display:inline-block}
 .title-tag,.tag.title-tag{color:var(--gold-ink);border-color:var(--gold-line);background:linear-gradient(135deg,var(--gold-soft),rgba(255,215,0,.04));font-weight:700;letter-spacing:.03em;text-shadow:0 1px 0 rgba(255,255,255,.16)}
 .qi{display:flex;align-items:baseline;gap:5px;margin:8px 0 6px}
 .qi b{font:700 44px/1 var(--num);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
@@ -178,7 +185,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans);
   background:var(--surface);border-top:1px solid var(--line);box-shadow:0 -8px 26px -18px rgba(0,0,0,.5)}
 .dock button{min-height:50px;border:0;border-radius:12px;background:transparent;color:var(--ink-3);
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:600 11px var(--sans);cursor:pointer;transition:background .18s,color .18s,transform .15s}
-.dock button .dock-ico{font-size:18px;line-height:1}
+.dock button .dock-ico{width:20px;height:20px}
 .dock button:hover{color:var(--me);background:var(--me-soft)}
 .dock button:active{transform:scale(.94)}
 .dock button[aria-selected="true"]{color:var(--me);background:var(--me-soft)}
@@ -308,7 +315,7 @@ body.mode-online .ticks{display:none}
 .page .page-head,.page .page-body{max-width:520px;margin:0 auto}
 .page .page-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
 .page .page-head h2{margin:0;font:650 20px var(--sans)}
-.page-back{min-height:36px;padding:0 12px;border-radius:99px;border:1px solid var(--line);background:var(--surface);color:var(--ink-2);font:600 12px var(--sans);cursor:pointer;transition:border-color .18s,color .18s,transform .15s}
+.page-back{display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:0 12px;border-radius:99px;border:1px solid var(--line);background:var(--surface);color:var(--ink-2);font:600 12px var(--sans);cursor:pointer;transition:border-color .18s,color .18s,transform .15s}
 .page-back:hover{border-color:var(--me);color:var(--me)}
 .page-back:active{transform:scale(.95)}
 .page-body{display:flex;flex-direction:column}

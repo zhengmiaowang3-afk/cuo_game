@@ -2,8 +2,9 @@ import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTe
 import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
-const APP_VERSION = '1.4.8';
+const APP_VERSION = '1.4.9';
 const UPDATES = [
+  ['v1.4.9', '图标统一 —— 底部导航、账户、信息、联机、对战、难度选择、返回按钮与深浅色切换全部改为线条 SVG 图标，不再使用 emoji / 特殊字符，打包 APK 后各机型显示一致。'],
   ['v1.4.8', '联机修复 —— 后加入房间（a 座位）时不再把对手的气量和状态当成自己的：左侧始终显示自己、右侧显示对手，出招判定与战报也按自己的座位计算；合并重复的规则模拟、去除重复的战报行与无用代码。'],
   ['v1.4.7', '称号系统 —— 账户页可切换已解锁称号或自定义称号（最多 8 字），未解锁预设称号不可选，可随时恢复自动称号；全部称号显示改为金色。'],
   ['v1.4.6', '搓团界面调整 —— 修复搓团计时器闪烁；己方与对手卡片缩小，卡面改为左侧头像、右上名字、右下气量，单人 / 多人搓团同步；选目标点击更顺手。'],
@@ -307,7 +308,7 @@ const themeBtn = $('theme-btn');
 function isDark() { return document.body.dataset.theme ? document.body.dataset.theme === 'dark' : (window.matchMedia ? window.matchMedia('(prefers-color-scheme:dark)').matches : false); }
 function applyTheme(t) {
   document.body.dataset.theme = t;
-  themeBtn.textContent = t === 'dark' ? '☀' : '☾';
+  // 图标切换纯 CSS（data-theme 决定显示太阳/月亮），不依赖字体 emoji，APK 内也能正常显示
   themeBtn.setAttribute('aria-pressed', String(t === 'dark'));
   themeBtn.setAttribute('aria-label', t === 'dark' ? '切换到浅色' : '切换到深色');
   const meta = document.querySelector('meta[name="theme-color"]');
