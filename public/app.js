@@ -2,8 +2,10 @@ import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTe
 import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
-const APP_VERSION = '1.5.2';
+// 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
+const APP_VERSION = '1.5.3';
 const UPDATES = [
+  ['v1.5.3', '好友入口与聊天整合 —— 底栏新增「好友」入口（五个按钮），移除顶栏的好友按钮；聊天不再弹出独立浮窗，点好友「聊天」直接进入好友页内的会话视图（可返回列表），聊天记录依旧不保存。'],
   ['v1.5.2', '好友独立页面 —— 好友与聊天从账户页拆出为独立「好友」页面，顶栏新增「好友」入口，账户页保留「打开好友与聊天」按钮；好友页包含我的 UID、按 UID 搜索添加、好友申请与好友列表，未登录时显示登录引导。'],
   ['v1.5.1', '搓团联机修复 —— 修复选择搓团后点「创建房间」界面仍停留在入口、看不到房间码和大厅的问题；创建房间后底部按钮与房间面板现在会正确切换；顺带修正打招呼/邀请时房间类型与实际不一致、好友搜索框刷新时被清空、重新连接状态标志未复位等问题。'],
   ['v1.5.0', '好友与邀请 —— 账户页可查看并复制自己的 UID，按 UID 搜索添加好友、同意或拒绝申请；好友之间可实时聊天（聊天记录不保存，刷新即消失）；在线好友可一键邀请对战或搓团，对方会收到邀请通知并加入房间。'],
@@ -343,14 +345,15 @@ function renderSocial() {
       $('invite-ignore').onclick = () => { social.invite = null; renderSocial(); };
     } else bar.innerHTML = '';
   }
-  if (!box) { renderChatPanel(); return; }
+  if (!box) return;
   if (!user.account) {
     box.innerHTML = '<div class="hint">' + (guest.active ? '当前是匿名游玩：登录正式账户后才能加好友与聊天。' : '登录账户后即可查看 UID、添加好友、实时聊天并邀请好友对战。') + '</div>' +
       '<button type="button" class="btn primary wide" id="friends-go-auth">注册 / 登录</button>';
     $('friends-go-auth').onclick = () => { closeSheet('friends-page'); openSheet('auth-page'); };
-    renderChatPanel();
     return;
   }
+  const chatFriend = social.openChatUid ? friendByUid(social.openChatUid) : null;
+  if (chatFriend) { renderChatView(box, chatFriend); return; }
   const keepInput = $('friend-search-input') ? $('friend-search-input').value : '';
   const uid = social.uid || user.account.uid || '';
   const reqs = social.requests.map(r =>
@@ -396,7 +399,6 @@ function renderSocial() {
   box.querySelectorAll('.friend-remove').forEach(b => { b.onclick = () => { if (b.dataset.confirm === '1') friendAction('/api/friend/remove', b.dataset.uid, '已删除好友'); else { b.dataset.confirm = '1'; b.textContent = '确认删除'; setTimeout(() => { if (b.isConnected) { b.dataset.confirm = ''; b.textContent = '删'; } }, 3000); } }; });
   box.querySelectorAll('.friend-chat').forEach(b => { b.onclick = () => openChat(b.dataset.uid); });
   box.querySelectorAll('.friend-invite').forEach(b => { b.onclick = () => inviteFriend(b.dataset.uid, b.dataset.kind); });
-  renderChatPanel();
 }
 async function copyUid() {
   const text = $('my-uid') ? $('my-uid').textContent : '';
@@ -442,29 +444,33 @@ async function friendAction(path, uid, okText) {
     syncSocial();
   } catch (e) { showToast('无法连接服务器。', true); }
 }
-function renderChatPanel() {
-  const panel = $('chat-panel');
-  if (!panel) return;
-  const f = friendByUid(social.openChatUid);
-  panel.hidden = !f;
-  if (!f) return;
-  $('chat-title').textContent = f.nickname;
-  const list = $('chat-list');
+// 聊天内嵌在好友页里：点好友的「聊天」进入会话，返回即回到好友列表
+function renderChatView(box, f) {
+  const draft = $('chat-input') ? $('chat-input').value : '';
   const msgs = social.chats[f.uid] || [];
-  list.innerHTML = msgs.length ? msgs.map(m =>
+  const rows = msgs.length ? msgs.map(m =>
     '<div class="chat-msg' + (m.mine ? ' mine' : '') + '"><div class="chat-bubble">' + escapeHTML(m.text) + '</div></div>').join('')
     : '<div class="chat-empty">还没有消息。聊天记录不会被保存。</div>';
-  list.scrollTop = list.scrollHeight;
-  const sendBtn = $('chat-send');
-  sendBtn.disabled = !f.online;
+  box.innerHTML = '<div class="chat-view">' +
+    '<div class="chat-head"><button type="button" class="page-back" id="chat-back" aria-label="返回好友列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>返回列表</button><b>' + escapeHTML(f.nickname) + '</b><span class="chat-note">聊天记录不保存</span></div>' +
+    '<div class="chat-list" id="chat-list">' + rows + '</div>' +
+    '<div class="chat-foot"><input class="field" id="chat-input" maxlength="300" placeholder="说点什么…（不保存）" autocomplete="off"><button type="button" class="btn primary" id="chat-send">发送</button></div>' +
+    '</div>';
+  $('chat-back').onclick = () => { social.openChatUid = ''; renderSocial(); };
+  $('chat-send').onclick = sendChat;
+  $('chat-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendChat(); } });
+  if (draft) $('chat-input').value = draft;
+  $('chat-send').disabled = !f.online;
   $('chat-input').placeholder = f.online ? '说点什么…（不保存）' : '对方不在线';
+  const list = $('chat-list');
+  list.scrollTop = list.scrollHeight;
 }
 function openChat(uid) {
   const f = friendByUid(uid);
   if (!f) return;
   social.openChatUid = uid;
   if (!social.chats[uid]) social.chats[uid] = [];
-  renderChatPanel();
+  renderSocial();
   if ($('chat-input')) $('chat-input').focus();
 }
 function sendChat() {
@@ -477,11 +483,8 @@ function sendChat() {
   if (!social.chats[f.uid]) social.chats[f.uid] = [];
   social.chats[f.uid].push({ mine: true, text, at: Date.now() });
   input.value = '';
-  renderChatPanel();
+  renderSocial();
 }
-$('chat-close').onclick = () => { social.openChatUid = ''; renderChatPanel(); };
-$('chat-send').onclick = sendChat;
-$('chat-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendChat(); } });
 async function inviteFriend(uid, kind) {
   const f = friendByUid(uid);
   if (!f) return;
@@ -550,8 +553,8 @@ function handleSocialMessage(msg) {
       if (!social.chats[uid]) social.chats[uid] = [];
       social.chats[uid].push({ mine: false, text: msg.text, at: msg.at || Date.now() });
       if (social.chats[uid].length > 200) social.chats[uid].splice(0, social.chats[uid].length - 200);
-      renderChatPanel();
-      if (social.openChatUid !== uid) showToast((msg.from ? msg.from.nickname : '好友') + '：' + String(msg.text).slice(0, 30), false);
+      if (social.openChatUid === uid) renderSocial();
+      else showToast((msg.from ? msg.from.nickname : '好友') + '：' + String(msg.text).slice(0, 30), false);
       return true;
     }
     case 'chatError': {
@@ -572,7 +575,6 @@ function handleSocialMessage(msg) {
   return false;
 }
 $('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
-$('nav-friends').onclick = () => { renderFriendsPage(); openSheet('friends-page'); };
 updateAccountUI();
 if (user.token) api('/api/me').then(res => { if (res.ok && res.account) { setSession(user.token, res.account); syncSocial(); } else setSession('', null); }).catch(() => {});
 
@@ -1883,6 +1885,7 @@ syncModeTabs();
 $('bottom-online-tab').onclick = () => { if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-page'); return; } switchMode('online'); };
 $('bottom-info-tab').onclick = () => openSheet('info-page');
 $('bottom-info-tab-dock').onclick = () => openSheet('info-page');
+$('bottom-friends-tab').onclick = () => { renderFriendsPage(); openSheet('friends-page'); };
 $('bottom-account-tab').onclick = () => { renderAccountPage(); openSheet('account-page'); };
 $('nav-info').onclick = () => openSheet('info-page');
 $('online-kind').onchange = () => { if (online.mode === 'online' && !online.active) { online.kind = $('online-kind').value === 'team' ? 'team' : 'duel'; renderOnlineChrome(); render(); } };
