@@ -179,6 +179,43 @@ function friendCard(acc, online = false) {
     avatar: acc.avatar || '', title: currentTitle(acc), online: !!online,
   };
 }
+// ===== 排行榜与玩家主页（对外只给公开字段，不含邮箱、密码、令牌） =====
+function winRate(played, wins) {
+  return played > 0 ? Math.round((wins / played) * 1000) / 10 : 0;
+}
+function profileStats(a) {
+  const s = a.stats || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
+  return {
+    aiPlayed: s.aiPlayed || 0, aiWins: s.aiWins || 0, aiWinRate: winRate(s.aiPlayed || 0, s.aiWins || 0),
+    onlinePlayed: s.onlinePlayed || 0, onlineWins: s.onlineWins || 0, onlineWinRate: winRate(s.onlinePlayed || 0, s.onlineWins || 0),
+  };
+}
+function relationTo(acc, viewer) {
+  return {
+    isSelf: !!(viewer && viewer.uid === acc.uid),
+    isFriend: !!(viewer && (viewer.friends || []).includes(acc.uid)),
+    requested: !!(viewer && (acc.friendReqs || []).includes(viewer.uid)),
+    incoming: !!(viewer && (viewer.friendReqs || []).includes(acc.uid)),
+  };
+}
+function publicProfile(acc, viewer) {
+  if (!acc) return null;
+  return {
+    uid: acc.uid, nickname: acc.nickname, realName: acc.realName || '', className: acc.className || '',
+    avatar: acc.avatar || '', title: currentTitle(acc), online: isOnlineUid(acc.uid),
+    stats: profileStats(acc), ...relationTo(acc, viewer),
+  };
+}
+function leaderboard(kind, viewer) {
+  const key = kind === 'online' ? 'onlineWins' : 'aiWins';
+  const list = accounts.slice().sort((a, b) => {
+    const sa = profileStats(a), sb = profileStats(b);
+    return (sb[key] - sa[key]) || (sb.onlineWins + sb.aiWins - sa.onlineWins - sa.aiWins)
+      || (sb.onlinePlayed + sb.aiPlayed - sa.onlinePlayed - sa.aiPlayed)
+      || String(a.nickname || '').localeCompare(String(b.nickname || ''), 'zh');
+  });
+  return list.map((a, i) => ({ rank: i + 1, ...publicProfile(a, viewer) }));
+}
 const TITLES = [
   { name: '菜狗', check: () => true },
   { name: '搓人', check: s => s.aiPlayed >= 1 },
@@ -314,6 +351,18 @@ async function handleApi(req, res, url) {
       await saveAccounts();
       broadcastPresence();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/leaderboard' && req.method === 'GET') {
+      const kind = url.searchParams.get('kind') === 'online' ? 'online' : 'ai';
+      httpJson(res, 200, { ok: true, kind, entries: leaderboard(kind, me) });
+      return true;
+    }
+    if (p.startsWith('/api/profile/') && req.method === 'GET') {
+      const uid = decodeURIComponent(p.slice('/api/profile/'.length));
+      const acc = accounts.find(a => a.uid === uid);
+      if (!acc) { httpJson(res, 404, { ok: false, error: '找不到这个玩家。' }); return true; }
+      httpJson(res, 200, { ok: true, profile: publicProfile(acc, me) });
       return true;
     }
     if (p === '/api/friend/search' && req.method === 'POST') {

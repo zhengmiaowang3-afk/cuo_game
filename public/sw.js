@@ -1,5 +1,5 @@
 // 搓手对战 · Service Worker（PWA 离线壳）
-const VERSION = 'cuoshou-v1.5.4';
+const VERSION = 'cuoshou-v1.5.5';
 const SHELL = [
   '/', '/index.html', '/style.css', '/app.js', '/rules.js', '/team-ai.js',
   '/manifest.webmanifest', '/favicon.ico', '/icons/favicon-32.png',

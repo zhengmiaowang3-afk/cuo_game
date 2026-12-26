@@ -3,8 +3,9 @@ import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
-const APP_VERSION = '1.5.4';
+const APP_VERSION = '1.5.5';
 const UPDATES = [
+  ['v1.5.5', '排行榜与玩家主页 —— 标题下方新增「排行榜」，分 AI 榜和联机榜（按获胜次数排名），显示名次、昵称、真实姓名、班级、UID 与胜率，并可直接加好友；点击任意头像可查看对方主页（AI/联机游玩场次、胜利场次与胜率）。'],
   ['v1.5.4', '在线玩家 —— 标题下方显示当前在线人数，点开可查看全部在线玩家的昵称、真实姓名、班级与 UID，并一键加好友（需对方同意）；聊天页在好友昵称后显示真实姓名；访客只能看到人数，完整名单仅登录账户可见。'],
   ['v1.5.3', '好友入口与聊天整合 —— 底栏新增「好友」入口（五个按钮），移除顶栏的好友按钮；聊天不再弹出独立浮窗，点好友「聊天」直接进入好友页内的会话视图（可返回列表），聊天记录依旧不保存。'],
   ['v1.5.2', '好友独立页面 —— 好友与聊天从账户页拆出为独立「好友」页面，顶栏新增「好友」入口，账户页保留「打开好友与聊天」按钮；好友页包含我的 UID、按 UID 搜索添加、好友申请与好友列表，未登录时显示登录引导。'],
@@ -34,8 +35,10 @@ const online = {
 const social = {
   uid: '', friends: [], requests: [], search: null, searchMsg: '',
   chats: {}, openChatUid: '', invite: null, pendingInvite: null,
-  onlinePeople: [], onlineTotal: 0,
+  onlinePeople: [], onlineTotal: 0, profileUid: '',
 };
+// 排行榜缓存（AI 榜 / 联机榜），打开页面时拉取最新数据
+const rank = { kind: 'ai', lists: { ai: null, online: null }, loading: false, error: '' };
 
 // ===== 账号系统 =====
 const DEFAULT_AVATAR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#dbe5e3"/><circle cx="32" cy="24" r="11" fill="#0f7f78"/><path d="M12 58c2-12 10-18 20-18s18 6 20 18z" fill="#0f7f78"/></svg>';
@@ -107,7 +110,8 @@ function profileHTML(p, isMe) {
   const title = p && p.title ? '<span class="tag title-tag">' + escapeHTML(p.title) + '</span>' : '';
   const sub = p && p.className && p.realName
     ? '<div class="who-sub">' + escapeHTML(p.className + ' ' + p.realName) + '</div>' : '';
-  return '<div class="who-id"><img class="who-avatar" src="' + avatar + '" alt=""><div class="who-meta"><b>' + name + '</b>' + sub + '</div>' + title + '</div>';
+  const uidAttr = p && p.uid ? ' class="who-avatar profile-link" data-profile-uid="' + escapeHTML(p.uid) + '"' : ' class="who-avatar"';
+  return '<div class="who-id"><img' + uidAttr + ' src="' + avatar + '" alt=""><div class="who-meta"><b>' + name + '</b>' + sub + '</div>' + title + '</div>';
 }
 function escapeHTML(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 // ===== 全屏页面（信息 / 账户 / 注册登录）与高斯模糊过渡 =====
@@ -361,11 +365,11 @@ function renderSocial() {
   const keepInput = $('friend-search-input') ? $('friend-search-input').value : '';
   const uid = social.uid || user.account.uid || '';
   const reqs = social.requests.map(r =>
-    '<li class="friend-row"><img src="' + avatarSrc(r.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(r.nickname) + (r.realName ? ' <span class="online-real">' + escapeHTML(r.realName) + '</span>' : '') + '</b><span class="friend-sub">' + escapeHTML(r.uid) + '</span></div>' +
+    '<li class="friend-row"><img class="profile-link" data-profile-uid="' + escapeHTML(r.uid) + '" src="' + avatarSrc(r.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(r.nickname) + (r.realName ? ' <span class="online-real">' + escapeHTML(r.realName) + '</span>' : '') + '</b><span class="friend-sub">' + escapeHTML(r.uid) + '</span></div>' +
     '<button type="button" class="btn primary friend-accept" data-uid="' + escapeHTML(r.uid) + '">同意</button>' +
     '<button type="button" class="btn friend-decline" data-uid="' + escapeHTML(r.uid) + '">拒绝</button></li>').join('');
   const friends = social.friends.map(f =>
-    '<li class="friend-row"><img src="' + avatarSrc(f.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(f.nickname) + (f.realName ? ' <span class="online-real">' + escapeHTML(f.realName) + '</span>' : '') + '</b><span class="friend-sub"><i class="friend-dot' + (f.online ? ' on' : '') + '"></i>' + (f.online ? '在线' : '离线') + ' · ' + escapeHTML(f.uid) + '</span></div>' +
+    '<li class="friend-row"><img class="profile-link" data-profile-uid="' + escapeHTML(f.uid) + '" src="' + avatarSrc(f.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(f.nickname) + (f.realName ? ' <span class="online-real">' + escapeHTML(f.realName) + '</span>' : '') + '</b><span class="friend-sub"><i class="friend-dot' + (f.online ? ' on' : '') + '"></i>' + (f.online ? '在线' : '离线') + ' · ' + escapeHTML(f.uid) + '</span></div>' +
     '<button type="button" class="btn friend-chat" data-uid="' + escapeHTML(f.uid) + '">聊天</button>' +
     '<button type="button" class="btn friend-invite" data-uid="' + escapeHTML(f.uid) + '" data-kind="duel"' + (f.online ? '' : ' disabled') + '>对战</button>' +
     '<button type="button" class="btn friend-invite" data-uid="' + escapeHTML(f.uid) + '" data-kind="team"' + (f.online ? '' : ' disabled') + '>搓团</button>' +
@@ -378,7 +382,7 @@ function renderSocial() {
     else if (u.incoming) act = '<button type="button" class="btn primary" id="friend-search-accept">同意申请</button>';
     else if (u.requested) act = '<span class="tag">已申请</span>';
     else act = '<button type="button" class="btn primary" id="friend-search-add">加好友</button>';
-    searchHTML = '<li class="friend-row friend-found"><img src="' + avatarSrc(u.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(u.nickname) + (u.realName ? ' <span class="online-real">' + escapeHTML(u.realName) + '</span>' : '') + '</b><span class="friend-sub">' + escapeHTML(u.uid) + '</span></div>' + act + '</li>';
+    searchHTML = '<li class="friend-row friend-found"><img class="profile-link" data-profile-uid="' + escapeHTML(u.uid) + '" src="' + avatarSrc(u.avatar) + '" alt=""><div class="friend-meta"><b>' + escapeHTML(u.nickname) + (u.realName ? ' <span class="online-real">' + escapeHTML(u.realName) + '</span>' : '') + '</b><span class="friend-sub">' + escapeHTML(u.uid) + '</span></div>' + act + '</li>';
   }
   box.innerHTML =
     '<div class="subhead">我的 UID</div>' +
@@ -445,7 +449,7 @@ async function acceptFriendReq(uid) {
 async function friendAction(path, uid, okText) {
   try {
     const res = await api(path, { uid });
-    if (!res.ok) { showToast(res.error || '操作失败', true); return; }
+    if (!res.ok) { showToast(res.error || '操作失败', true); return null; }
     if (res.account) setSession(user.token, res.account);
     showToast(okText);
     if (social.search && social.search.uid === uid) { social.search = null; }
@@ -456,8 +460,23 @@ async function friendAction(path, uid, okText) {
       else if (path === '/api/friend/remove') { p.isFriend = false; }
       if (pageStack.includes('online-page')) renderOnlinePage();
     }
+    // 同步排行榜里的好友状态
+    for (const k of ['ai', 'online']) {
+      const list = rank.lists[k];
+      if (!list) continue;
+      for (const r of list) {
+        if (r.uid !== uid) continue;
+        if (path === '/api/friend/request') { r.isFriend = !!res.accepted; r.requested = !res.accepted; r.incoming = false; }
+        else if (path === '/api/friend/accept') { r.isFriend = true; r.incoming = false; r.requested = false; }
+        else if (path === '/api/friend/decline') { r.incoming = false; }
+        else if (path === '/api/friend/remove') { r.isFriend = false; }
+      }
+    }
+    if (pageStack.includes('rank-page')) renderRankPage();
+    if (pageStack.includes('profile-page') && social.profileUid === uid) loadProfile(uid);
     syncSocial();
-  } catch (e) { showToast('无法连接服务器。', true); }
+    return res;
+  } catch (e) { showToast('无法连接服务器。', true); return null; }
 }
 // ===== 在线人数 / 在线玩家列表（名单只有登录账户能看到，访客只看到人数） =====
 function renderOnlineCount() {
@@ -490,7 +509,7 @@ function renderOnlinePage() {
     else if (p.incoming) act = '<button type="button" class="btn primary online-accept" data-uid="' + escapeHTML(p.uid) + '">同意申请</button>';
     else if (p.requested) act = '<span class="tag">已申请</span>';
     else act = '<button type="button" class="btn primary online-add" data-uid="' + escapeHTML(p.uid) + '">加好友</button>';
-    return '<li class="friend-row online-row" data-uid="' + escapeHTML(p.uid) + '"><img src="' + avatarSrc(p.avatar) + '" alt=""><div class="friend-meta"><b>' + name + '</b><span class="online-meta">' + meta + '</span></div>' + act + '</li>';
+    return '<li class="friend-row online-row" data-uid="' + escapeHTML(p.uid) + '"><img class="profile-link" data-profile-uid="' + escapeHTML(p.uid) + '" src="' + avatarSrc(p.avatar) + '" alt=""><div class="friend-meta"><b>' + name + '</b><span class="online-meta">' + meta + '</span></div>' + act + '</li>';
   }).join('');
   box.innerHTML = '<div class="subhead">当前在线 ' + n + ' 人</div>' +
     '<ul class="friend-list" id="online-list">' + (rows || '<li class="friend-empty">除了你，暂时没有其他人在线。</li>') + '</ul>';
@@ -510,6 +529,124 @@ async function addFriendFromOnline(uid) {
     if (res.accepted) syncSocial();
   } catch (e) { showToast('无法连接服务器。', true); }
 }
+// ===== 排行榜与玩家主页（对外只有公开字段：昵称、真实姓名、班级、头像、称号、UID、胜率统计） =====
+function relationAction(p, addClass, acceptClass) {
+  if (p.isSelf) return '<span class="tag">我</span>';
+  if (p.isFriend) return '<span class="tag">已是好友</span>';
+  if (p.incoming) return '<button type="button" class="btn primary ' + (acceptClass || 'rank-accept') + '" data-uid="' + escapeHTML(p.uid) + '">同意申请</button>';
+  if (p.requested) return '<span class="tag">已申请</span>';
+  return '<button type="button" class="btn primary ' + (addClass || 'rank-add') + '" data-uid="' + escapeHTML(p.uid) + '">加好友</button>';
+}
+function openRankPage(kind) {
+  if (kind === 'ai' || kind === 'online') rank.kind = kind;
+  renderRankPage();
+  openSheet('rank-page');
+  if (rank.lists[rank.kind]) renderRankPage();
+  loadLeaderboard(rank.kind);
+}
+async function loadLeaderboard(kind) {
+  rank.loading = true; rank.error = '';
+  renderRankPage();
+  try {
+    const res = await api('/api/leaderboard?kind=' + encodeURIComponent(kind));
+    if (!res.ok) { rank.error = res.error || '排行榜加载失败。'; rank.loading = false; renderRankPage(); return; }
+    rank.lists[kind] = Array.isArray(res.entries) ? res.entries : [];
+  } catch (e) { rank.error = '无法连接服务器。'; }
+  rank.loading = false;
+  if (rank.kind === kind) renderRankPage();
+}
+function renderRankPage() {
+  const box = $('rank-body');
+  if (!box) return;
+  const kind = rank.kind;
+  const tabAi = $('rank-tab-ai'), tabOn = $('rank-tab-online');
+  if (tabAi) tabAi.setAttribute('aria-selected', String(kind === 'ai'));
+  if (tabOn) tabOn.setAttribute('aria-selected', String(kind === 'online'));
+  const hint = $('rank-hint');
+  if (hint) hint.textContent = (kind === 'ai' ? 'AI 榜' : '联机榜') + '按获胜次数排名，同胜场按胜率、场次排序。';
+  const rows = rank.lists[kind];
+  if (!rows) {
+    box.innerHTML = '<div class="hint">' + (rank.loading ? '排行榜加载中…' : (rank.error || '暂无数据。')) + '</div>' +
+      (rank.loading ? '' : '<button type="button" class="btn wide" id="rank-retry">重试</button>');
+    if ($('rank-retry')) $('rank-retry').onclick = () => loadLeaderboard(kind);
+    return;
+  }
+  if (rank.error) rank.error = '';
+  const html = rows.map(p => {
+    const played = kind === 'ai' ? p.stats.aiPlayed : p.stats.onlinePlayed;
+    const wins = kind === 'ai' ? p.stats.aiWins : p.stats.onlineWins;
+    const rate = kind === 'ai' ? p.stats.aiWinRate : p.stats.onlineWinRate;
+    const name = escapeHTML(p.nickname || '') + (p.realName ? ' <span class="online-real">' + escapeHTML(p.realName) + '</span>' : '');
+    const meta = [p.className ? escapeHTML(p.className) : '', escapeHTML(p.uid || '')].filter(Boolean).join(' · ');
+    return '<li class="friend-row rank-row" data-uid="' + escapeHTML(p.uid) + '">' +
+      '<span class="rank-num">' + p.rank + '</span>' +
+      '<img class="profile-link" data-profile-uid="' + escapeHTML(p.uid) + '" src="' + avatarSrc(p.avatar) + '" alt="">' +
+      '<div class="friend-meta"><b>' + name + '</b><span class="online-meta">' + meta + '</span>' +
+      '<span class="online-meta rank-rate">' + wins + ' 胜 · ' + played + ' 场 · 胜率 ' + rate + '%</span></div>' +
+      relationAction(p, 'rank-add', 'rank-accept') + '</li>';
+  }).join('');
+  box.innerHTML = '<ul class="friend-list" id="rank-list">' + (html || '<li class="friend-empty">还没有玩家，快去注册第一个吧。</li>') + '</ul>';
+  box.querySelectorAll('.rank-add').forEach(b => { b.onclick = () => friendAction('/api/friend/request', b.dataset.uid, '好友申请已发送', true); });
+  box.querySelectorAll('.rank-accept').forEach(b => { b.onclick = () => acceptFriendReq(b.dataset.uid); });
+}
+// 对方主页：头像、昵称、真实姓名、班级、称号、UID 与 AI / 联机场次、胜场、胜率
+function openProfile(uid) {
+  if (!uid) return;
+  social.profileUid = uid;
+  renderProfileLoading(uid);
+  openSheet('profile-page');
+  loadProfile(uid);
+}
+function renderProfileLoading(uid) {
+  const box = $('profile-body');
+  if (!box) return;
+  box.innerHTML = '<div class="hint">正在加载玩家资料…</div>';
+}
+async function loadProfile(uid) {
+  try {
+    const res = await api('/api/profile/' + encodeURIComponent(uid));
+    const box = $('profile-body');
+    if (!box) return;
+    if (!res.ok || !res.profile) { box.innerHTML = '<div class="hint">' + escapeHTML(res.error || '找不到这个玩家。') + '</div>'; return; }
+    renderProfile(res.profile);
+  } catch (e) {
+    const box = $('profile-body');
+    if (box) box.innerHTML = '<div class="hint">无法连接服务器。</div>';
+  }
+}
+function renderProfile(p) {
+  const box = $('profile-body');
+  if (!box || !p) return;
+  const s = p.stats || { aiPlayed: 0, aiWins: 0, aiWinRate: 0, onlinePlayed: 0, onlineWins: 0, onlineWinRate: 0 };
+  const sub = [p.className, p.realName].filter(Boolean).map(escapeHTML).join(' ');
+  box.innerHTML =
+    '<div class="profile-hero"><img src="' + avatarSrc(p.avatar) + '" alt="">' +
+      '<div class="profile-hero-meta"><b>' + escapeHTML(p.nickname || '') + '</b>' +
+        (p.title ? '<span class="tag title-tag">' + escapeHTML(p.title) + '</span>' : '') +
+        (sub ? '<div class="profile-sub">' + sub + '</div>' : '') +
+        '<div class="online-meta">' + (p.online ? '在线' : '离线') + ' · UID ' + escapeHTML(p.uid || '') + '</div>' +
+      '</div></div>' +
+    '<div class="profile-actions">' + relationAction(p, 'profile-add', 'profile-accept') + '</div>' +
+    '<div class="subhead">对局数据</div>' +
+    '<div class="profile-stats">' +
+      '<div class="profile-stat"><b>' + s.aiPlayed + '</b><span>AI 游玩场次</span></div>' +
+      '<div class="profile-stat"><b>' + s.aiWins + '</b><span>AI 胜利场次</span></div>' +
+      '<div class="profile-stat"><b>' + s.aiWinRate + '%</b><span>AI 胜率</span></div>' +
+      '<div class="profile-stat"><b>' + s.onlinePlayed + '</b><span>联机游玩场次</span></div>' +
+      '<div class="profile-stat"><b>' + s.onlineWins + '</b><span>联机胜利场次</span></div>' +
+      '<div class="profile-stat"><b>' + s.onlineWinRate + '%</b><span>联机胜率</span></div>' +
+    '</div>';
+  box.querySelectorAll('.profile-add').forEach(b => { b.onclick = async () => { await friendAction('/api/friend/request', b.dataset.uid, '好友申请已发送'); loadProfile(p.uid); }; });
+  box.querySelectorAll('.profile-accept').forEach(b => { b.onclick = async () => { await acceptFriendReq(b.dataset.uid); loadProfile(p.uid); }; });
+}
+// 头像点击委托：对局双方、搓团卡面、好友/在线/排行榜头像都可打开对方主页
+document.addEventListener('click', e => {
+  const el = e.target && e.target.closest ? e.target.closest('[data-profile-uid]') : null;
+  if (!el) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openProfile(el.dataset.profileUid);
+}, true);
 // 聊天内嵌在好友页里：点好友的「聊天」进入会话，返回即回到好友列表
 function renderChatView(box, f) {
   const draft = $('chat-input') ? $('chat-input').value : '';
@@ -595,6 +732,7 @@ function handleSocialMessage(msg) {
       if (social.openChatUid && !friendByUid(social.openChatUid)) social.openChatUid = '';
       renderSocial();
       if (pageStack.includes('online-page')) renderOnlinePage();
+      if (pageStack.includes('rank-page')) renderRankPage();
       return true;
     }
     case 'onlinePeople': {
@@ -650,6 +788,9 @@ function handleSocialMessage(msg) {
 }
 $('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
 if ($('online-count')) $('online-count').onclick = openOnlinePage;
+if ($('rank-open')) $('rank-open').onclick = () => openRankPage('ai');
+if ($('rank-tab-ai')) $('rank-tab-ai').onclick = () => { rank.kind = 'ai'; rank.error = ''; renderRankPage(); loadLeaderboard('ai'); };
+if ($('rank-tab-online')) $('rank-tab-online').onclick = () => { rank.kind = 'online'; rank.error = ''; renderRankPage(); loadLeaderboard('online'); };
 renderOnlineCount();
 updateAccountUI();
 if (user.token) api('/api/me').then(res => { if (res.ok && res.account) { setSession(user.token, res.account); syncSocial(); } else setSession('', null); }).catch(() => {});
@@ -1320,7 +1461,7 @@ function renderTeamBoard(g, profiles) {
       const label = name + '，' + qi + ' 气' + (statusText ? '，' + statusText : '') + (canPick ? '，点击选为目标' : '');
       const cls = 'team-unit' + (alive ? '' : ' unit-dead') + (isMe ? ' unit-me' : '') + (canPick ? ' unit-targetable' : '') + (chosen ? ' unit-chosen' : '') + (banned ? ' unit-warn' : '');
       return '<div class="' + cls + '" data-unit="' + id + '" role="button" tabindex="0" aria-label="' + escapeHTML(label) + '" title="' + escapeHTML(label) + '">' +
-        '<img class="team-unit-avatar" src="' + avatarSrc(prof.avatar) + '" alt="">' +
+        '<img class="team-unit-avatar' + (prof.uid ? ' profile-link' : '') + '"' + (prof.uid ? ' data-profile-uid="' + escapeHTML(prof.uid) + '"' : '') + ' src="' + avatarSrc(prof.avatar) + '" alt="">' +
         '<div class="team-unit-body">' +
           '<div class="team-unit-name"><b>' + escapeHTML(name) + '</b>' + (isMe ? '<span class="tag">我</span>' : '') + '</div>' +
           '<div class="team-unit-qi"><span class="qi-mini">' + qi + ' 气</span><span class="dots">' + dotsHTML(qi) + '</span></div>' +
@@ -1514,7 +1655,7 @@ function renderLobby() {
     const mine = side === online.side;
     const rows = ids.map(u => {
       const p = u.profile || { nickname: u.name };
-      return '<li><img src="' + avatarSrc(p.avatar) + '" alt=""><span>' + escapeHTML(p.nickname || u.name || u.id) + (u.connected ? '' : '（掉线）') + '</span>' + (u.id === online.host ? '<span class="tag">房主</span>' : '') + '</li>';
+      return '<li><img' + (p.uid ? ' class="profile-link" data-profile-uid="' + escapeHTML(p.uid) + '"' : '') + ' src="' + avatarSrc(p.avatar) + '" alt=""><span>' + escapeHTML(p.nickname || u.name || u.id) + (u.connected ? '' : '（掉线）') + '</span>' + (u.id === online.host ? '<span class="tag">房主</span>' : '') + '</li>';
     }).join('') || '<li style="opacity:.6">空位</li>';
     return '<div class="team-lobby-col' + (mine ? ' mine' : '') + '"><h3>' + (side === 'A' ? 'A 队' : 'B 队') + ' · ' + ids.length + '/6</h3><ul>' + rows + '</ul></div>';
   }).join('');

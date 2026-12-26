@@ -428,6 +428,32 @@ body.mode-switch .shell,body.mode-switch .dock{filter:blur(12px) saturate(.9);tr
 .online-row .friend-meta b{white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip}
 .chat-realname{font:500 12px var(--sans);color:var(--ink-2);margin-left:4px}
 @supports (overflow-wrap:anywhere){.online-meta{word-break:break-word}}
-@media (max-width:420px){.friend-row .btn{padding:0 8px;font-size:11px}.invite-bar{top:calc(8px + env(safe-area-inset-top))}}
+/* ===== 排行榜与玩家主页 ===== */
+.brand-links{display:flex;align-items:center;gap:12px;margin-top:2px}
+.brand-links .brand-online{margin-top:0}
+.rank-tabs{margin-bottom:4px}
+.rank-hint{margin:8px 0 10px}
+.rank-row{position:relative}
+.rank-num{flex:none;min-width:26px;text-align:center;font:700 15px var(--num);color:var(--ink-3);font-variant-numeric:tabular-nums}
+.rank-row:nth-child(1) .rank-num{color:var(--gold-ink)}
+.rank-row:nth-child(2) .rank-num{color:var(--ink-2)}
+.rank-row:nth-child(3) .rank-num{color:var(--foe-ink)}
+.rank-rate{color:var(--me-ink);font-weight:600}
+.rank-row .friend-meta b{white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip}
+.profile-link{cursor:pointer}
+.profile-link:hover{filter:brightness(1.08);box-shadow:0 0 0 2px var(--me)}
+.profile-hero{display:flex;align-items:center;gap:14px;padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--panel);box-shadow:var(--shadow)}
+.profile-hero img{width:66px;height:66px;flex:none;border-radius:18px;object-fit:cover;border:1px solid var(--line);background:var(--surface-2)}
+.profile-hero-meta{display:flex;flex-direction:column;gap:4px;min-width:0}
+.profile-hero-meta b{font:650 18px var(--sans);overflow-wrap:anywhere}
+.profile-sub{font:500 12px var(--sans);color:var(--ink-2);overflow-wrap:anywhere}
+.profile-actions{margin-top:12px}
+.profile-actions .btn{width:100%}
+.profile-actions .tag{display:inline-flex;align-items:center;justify-content:center;min-height:36px;width:100%;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);color:var(--ink-2);font:600 13px var(--sans)}
+.profile-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.profile-stat{display:flex;flex-direction:column;align-items:center;gap:2px;padding:12px 6px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.profile-stat b{font:700 20px/1.2 var(--num);color:var(--me-ink)}
+.profile-stat span{font:500 11px var(--sans);color:var(--ink-3);text-align:center}
+@media (max-width:420px){.friend-row .btn{padding:0 8px;font-size:11px}.invite-bar{top:calc(8px + env(safe-area-inset-top))}.profile-stats{grid-template-columns:repeat(3,1fr);gap:6px}.profile-stat b{font-size:17px}.profile-stat span{font-size:10px}.rank-num{min-width:20px;font-size:13px}.brand-links{gap:10px}}
 @media (prefers-reduced-motion:reduce){.chat-view,.invite-bar{transition:none}}
 
