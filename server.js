@@ -42,7 +42,6 @@ const SCHEMA_SQL = [
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friends JSONB NOT NULL DEFAULT '[]'",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friend_reqs JSONB NOT NULL DEFAULT '[]'",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS online_seconds BIGINT NOT NULL DEFAULT 0",
-  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS online_day TEXT NOT NULL DEFAULT ''",
   'DROP INDEX IF EXISTS cuoshou_accounts_name_idx',
   "CREATE UNIQUE INDEX IF NOT EXISTS cuoshou_accounts_name_idx ON cuoshou_accounts (class_name, real_name) WHERE class_name <> '' AND real_name <> ''",
 ];
@@ -56,7 +55,7 @@ function rowToAccount(r) {
     title: r.title || '',
     friends: Array.isArray(r.friends) ? r.friends : [],
     friendReqs: Array.isArray(r.friend_reqs) ? r.friend_reqs : [],
-    stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0, onlineSeconds: Number(r.online_seconds) || 0, onlineDay: r.online_day || '' },
+    stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0, onlineSeconds: Number(r.online_seconds) || 0 },
     tokens: Array.isArray(r.tokens) ? r.tokens : [],
   };
 }
@@ -91,9 +90,7 @@ async function initStorage() {
     if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = [];
     if (!a.stats || typeof a.stats !== 'object') a.stats = { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
     if (typeof a.stats.onlineSeconds !== 'number' || !isFinite(a.stats.onlineSeconds)) a.stats.onlineSeconds = 0;
-    if (typeof a.stats.onlineDay !== 'string') a.stats.onlineDay = '';
   }
-  if (rollAllOnlineDays()) await saveAccounts();
 }
 await initStorage();
 async function persistAccounts() {
@@ -105,15 +102,15 @@ async function persistAccounts() {
   }
   for (const a of accounts) {
     await pool.query(
-      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs, online_seconds, online_day) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ' +
+      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs, online_seconds) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) ' +
       'ON CONFLICT (uid) DO UPDATE SET account=$2, account_lc=$3, salt=$4, pwd=$5, nickname=$6, class_name=$7, real_name=$8, ' +
-      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18, online_seconds=$19, online_day=$20',
+      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18, online_seconds=$19',
       [a.uid, a.account, a.account.toLowerCase(), a.salt, a.pwd, a.nickname, a.className, a.realName,
        a.avatarMime || '', a.avatarData || null,
        a.stats.aiPlayed, a.stats.aiWins, a.stats.onlinePlayed, a.stats.onlineWins,
        JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || []),
-       a.stats.onlineSeconds || 0, a.stats.onlineDay || ''],
+       a.stats.onlineSeconds || 0],
     );
   }
 }
@@ -217,7 +214,7 @@ function publicProfile(acc, viewer) {
   };
 }
 function leaderboard(kind, viewer) {
-  // ai / online 按获胜次数排名；time 按今日在线时长排名（每天 0 点清零）
+  // ai / online 按获胜次数排名；time 按累计在线时长排名
   const kindKey = kind === 'online' ? 'onlineWins' : (kind === 'time' ? 'onlineSeconds' : 'aiWins');
   const list = accounts.slice().sort((a, b) => {
     const sa = profileStats(a), sb = profileStats(b);
@@ -305,7 +302,7 @@ async function handleApi(req, res, url) {
         uid, account: v.account, salt, pwd: hashPwd(v.password, salt),
         nickname: v.nickname, className: v.className, realName: v.realName,
         avatar: '', avatarMime: '', avatarData: null, title: '', friends: [], friendReqs: [],
-        stats: { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0, onlineSeconds: 0, onlineDay: dayKey() }, tokens: [],
+        stats: { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 }, tokens: [],
       };
       if (msg.avatar) applyAvatar(a, msg.avatarMime, msg.avatar);
       accounts.push(a); await saveAccounts();
@@ -540,55 +537,23 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 const rooms = new Map();
 // ===== 好友 / 聊天 / 邀请（聊天记录只在内存转发，不保存） =====
 const socketsByUid = new Map();
-// 在线时长：每日清零。stats.onlineSeconds 只记「今天」的累计秒数，stats.onlineDay 记哪一天（本地日期 YYYY-MM-DD）
+// 在线时长：每个 uid 本次在线起始时刻（ms）；累计秒数保存在账号 stats.onlineSeconds
 const onlineSince = new Map();
-function dayKey(now = Date.now()) {
-  const d = new Date(now);
-  const p = n => String(n).padStart(2, '0');
-  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
-}
-// 跨天则把当天在线时长归零
-function rollOnlineDay(a) {
-  if (!a) return false;
-  const today = dayKey();
-  if (a.stats.onlineDay === today) return false;
-  a.stats.onlineDay = today;
-  a.stats.onlineSeconds = 0;
-  return true;
-}
-function rollAllOnlineDays() {
-  let changed = false;
-  for (const a of accounts) if (rollOnlineDay(a)) changed = true;
-  return changed;
-}
 function liveOnlineSeconds(a) {
-  if (!a) return 0;
-  rollOnlineDay(a);
-  const since = onlineSince.get(a.uid);
-  // 本次在线只累计当天开始之后的部分（跨零点自动按新的一天算）
-  let extra = 0;
-  if (since) {
-    const start = Math.max(since, new Date().setHours(0, 0, 0, 0));
-    extra = Math.floor((Date.now() - start) / 1000);
-  }
-  return ((a.stats && a.stats.onlineSeconds) || 0) + Math.max(0, extra);
+  const base = (a && a.stats && a.stats.onlineSeconds) || 0;
+  const since = a ? onlineSince.get(a.uid) : null;
+  return base + (since ? Math.floor((Date.now() - since) / 1000) : 0);
 }
-// 把从 since 起已经过去的整秒数结转到当天在线时长，并把 since 重置为现在
+// 把从 since 起已经过去的整秒数结转到账号累计在线时长，并把 since 重置为现在
 function flushOnlineSeconds(uid) {
   const since = onlineSince.get(uid);
   if (!since) return false;
-  const now = Date.now();
+  const sec = Math.floor((Date.now() - since) / 1000);
+  onlineSince.set(uid, Date.now());
   const a = accounts.find(x => x.uid === uid);
-  const sec = Math.floor((now - since) / 1000);
-  onlineSince.set(uid, now);
-  if (!a) return false;
-  const rolled = rollOnlineDay(a);
-  // 只累计今天零点之后的部分（即使今天的归零已在 liveOnlineSeconds 里做过）
-  const todayStart = new Date().setHours(0, 0, 0, 0);
-  const add = Math.floor((now - Math.max(since, todayStart)) / 1000);
-  if (sec <= 0 && !rolled) return false;
-  if (add > 0) a.stats.onlineSeconds = (a.stats.onlineSeconds || 0) + add;
-  return rolled || add > 0;
+  if (!a || sec <= 0) return false;
+  a.stats.onlineSeconds = (a.stats.onlineSeconds || 0) + sec;
+  return true;
 }
 function acceptFriend(me, other) {
   if (!Array.isArray(me.friends)) me.friends = []; if (!Array.isArray(other.friends)) other.friends = [];
@@ -1507,8 +1472,8 @@ const heartbeat = setInterval(() => {
     ws.isAlive = false;
     try { ws.ping(); } catch {}
   }
-  // 在线时长定期结转（每 30 秒），避免异常退出丢太多时长；跨天时把所有账号的今日时长清零
-  let onlineDirty = rollAllOnlineDays();
+  // 在线时长定期结转（每 30 秒），避免异常退出丢太多时长
+  let onlineDirty = false;
   for (const uid of [...onlineSince.keys()]) { if (flushOnlineSeconds(uid)) onlineDirty = true; }
   if (onlineDirty) saveAccounts();
   const now = Date.now();

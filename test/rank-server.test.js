@@ -181,7 +181,7 @@ test('rank: 联机榜按 onlineWins 排序（真实打完一局后胜者排前�
   p.close(); q.close();
 });
 
-test('rank: 在线时间榜按今日在线时长排名，在线中实时累计、下线后落盘，主页也返回时长', async () => {
+test('rank: 在线时间榜按累计在线时长排名，在线中实时累计、下线后落盘，主页也返回时长', async () => {
   const srv = await startServer();
   const a = await register(srv, 'ta1@example.com', '甲时', '张三', '高二1班');
   const b = await register(srv, 'tb1@example.com', '乙时', '李四', '高二2班');
@@ -217,7 +217,7 @@ test('rank: 在线时间榜按今日在线时长排名，在线中实时累计�
   const aa = after.body.entries.find(e => e.uid === a.uid);
   assert.ok(aa.stats.onlineSeconds >= 1, 'persisted seconds: ' + aa.stats.onlineSeconds);
   assert.equal(aa.online, false);
-  // 主页也显示今日在线时间
+  // 主页也显示累计在线时间
   const prof = await get(srv, '/api/profile/' + a.uid);
   assert.ok(prof.body.profile.stats.onlineSeconds >= 1);
   // 用户数据里应写入 onlineSeconds
@@ -229,26 +229,3 @@ test('rank: 在线时间榜按今日在线时长排名，在线中实时累计�
   cb.close();
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
-test('rank: 在线时间榜每天清零 —— 跨天后昨日在线时长归零（启动时归一化并落盘）', async () => {
-  const srv = await startServer();
-  const a = await register(srv, 'td1@example.com', '丁日', '王五', '高二3班');
-  // 把 A 的在线时长改成"昨天"的旧数据（99999 秒），然后同一个 DATA_DIR 重启服务
-  await new Promise(res => { srv.proc.once('exit', res); srv.proc.kill(); });
-  const file = path.join(srv.dataDir, 'users.json');
-  const users = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const ua = users.find(u => u.uid === a.uid);
-  ua.stats.onlineSeconds = 99999;
-  ua.stats.onlineDay = '2000-01-01';
-  fs.writeFileSync(file, JSON.stringify(users));
-  const srv2 = await startServer({ DATA_DIR: srv.dataDir });
-  const lb = await get(srv2, '/api/leaderboard?kind=time');
-  assert.equal(lb.status, 200);
-  const row = lb.body.entries.find(e => e.uid === a.uid);
-  assert.equal(row.stats.onlineSeconds, 0, '昨日在线时长应清零，实际 ' + row.stats.onlineSeconds);
-  // 启动后已把清零结果落盘
-  const after = JSON.parse(fs.readFileSync(file, 'utf8')).find(u => u.uid === a.uid);
-  assert.equal(after.stats.onlineSeconds, 0);
-  const today = new Date();
-  const p = n => String(n).padStart(2, '0');
-  assert.equal(after.stats.onlineDay, today.getFullYear() + '-' + p(today.getMonth() + 1) + '-' + p(today.getDate()));
-});
