@@ -412,7 +412,6 @@ function seatProfile(seat) {
   return {
     name: seat.nickname, nickname: seat.nickname, account: seat.account, className: seat.className,
     realName: seat.realName, avatar: seat.avatar || '', title: seat.title || '菜狗', uid: seat.uid || '',
-    titlePreset: seat.accountRef ? TITLES.some(x => x.name === seat.title) : true,
   };
 }
 const touch = room => { room.lastActivity = Date.now(); };

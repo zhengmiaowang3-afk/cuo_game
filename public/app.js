@@ -2,8 +2,9 @@ import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTe
 import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
-const APP_VERSION = '1.4.7';
+const APP_VERSION = '1.4.8';
 const UPDATES = [
+  ['v1.4.8', '联机修复 —— 后加入房间（a 座位）时不再把对手的气量和状态当成自己的：左侧始终显示自己、右侧显示对手，出招判定与战报也按自己的座位计算；合并重复的规则模拟、去除重复的战报行与无用代码。'],
   ['v1.4.7', '称号系统 —— 账户页可切换已解锁称号或自定义称号（最多 8 字），未解锁预设称号不可选，可随时恢复自动称号；全部称号显示改为金色。'],
   ['v1.4.6', '搓团界面调整 —— 修复搓团计时器闪烁；己方与对手卡片缩小，卡面改为左侧头像、右上名字、右下气量，单人 / 多人搓团同步；选目标点击更顺手。'],
   ['v1.4.5', '搓团体验修复 —— 搓团 AI 不再反复小波对撞清零；目标选择改为左己方、右敌方并从上到下排列；计时器改为 00:00 大字并增加行动提示；单机与联机模式切换动画与信息页一致。'],
@@ -72,7 +73,7 @@ function updateAccountUI() {
 function profileHTML(p, isMe) {
   const avatar = avatarSrc(p && p.avatar);
   const name = escapeHTML((p && (p.nickname || p.account)) || (isMe ? '你' : '等待对手'));
-  const title = p && p.title && p.titlePreset !== false ? '<span class="tag title-tag">' + escapeHTML(p.title) + '</span>' : '';
+  const title = p && p.title ? '<span class="tag title-tag">' + escapeHTML(p.title) + '</span>' : '';
   const sub = p && p.className && p.realName
     ? '<div class="who-sub">' + escapeHTML(p.className + ' ' + p.realName) + '</div>' : '';
   return '<div class="who-id"><img class="who-avatar" src="' + avatar + '" alt=""><div class="who-meta"><b>' + name + '</b>' + sub + '</div>' + title + '</div>';
@@ -394,6 +395,8 @@ function renderDots(el, qi) {
   for (let i = 0; i < CAP; i++) h += '<span class="dot' + (i < qi ? ' on' : '') + '"></span>';
   el.innerHTML = h;
 }
+const otherDuelSeat = s => (s === 'a' ? 'p' : 'a');
+const myDuelSeat = () => (online.mode === 'online' && online.seat ? online.seat : 'p');
 function statusText(g, seat) {
   const u = g[seat];
   const def = g.round <= (u.defBan || 0), ban = g.round <= (u.ban || 0);
@@ -421,15 +424,18 @@ function render() {
   $('a-who').innerHTML = inOnline
     ? profileHTML(online.opponent, false)
     : '<div class="who-id"><img class="who-avatar" src="' + DEFAULT_AVATAR_URL + '" alt=""><div class="who-meta"><b>AI</b></div><span class="tag">' + escapeHTML(DIFF_NAME[$('diff').value] || '入门') + '</span></div>';
-  $('p-qi').textContent = hasGame ? g.p.qi : '0';
-  $('a-qi').textContent = hasGame ? g.a.qi : '0';
-  renderDots($('p-dots'), hasGame ? g.p.qi : 0);
-  renderDots($('a-dots'), hasGame ? g.a.qi : 0);
-  const ps = hasGame && (g.round <= g.p.ban || g.round <= (g.p.defBan || 0));
-  const as = hasGame && (g.round <= g.a.ban || g.round <= (g.a.defBan || 0));
-  $('p-status').textContent = hasGame ? statusText(g, 'p') : '状态正常';
+  // 联机座位可能是 p 或 a：左侧始终显示「我」，右侧显示「对手」
+  const mySeat = myDuelSeat(), opSeat = otherDuelSeat(mySeat);
+  const meUnit = hasGame ? g[mySeat] : null, opUnit = hasGame ? g[opSeat] : null;
+  $('p-qi').textContent = meUnit ? meUnit.qi : '0';
+  $('a-qi').textContent = opUnit ? opUnit.qi : '0';
+  renderDots($('p-dots'), meUnit ? meUnit.qi : 0);
+  renderDots($('a-dots'), opUnit ? opUnit.qi : 0);
+  const ps = hasGame && (g.round <= meUnit.ban || g.round <= (meUnit.defBan || 0));
+  const as = hasGame && (g.round <= opUnit.ban || g.round <= (opUnit.defBan || 0));
+  $('p-status').textContent = hasGame ? statusText(g, mySeat) : '状态正常';
   $('p-status').className = 'state' + (ps ? ' warn' : '');
-  $('a-status').textContent = hasGame ? statusText(g, 'a') : '状态正常';
+  $('a-status').textContent = hasGame ? statusText(g, opSeat) : '状态正常';
   $('a-status').className = 'state' + (as ? ' warn' : '');
   $('round').textContent = hasGame ? '第 ' + g.round + ' 回合' : '等待开局';
 
@@ -446,7 +452,7 @@ function render() {
       const m = MOVES[key];
       const b = document.createElement('button');
       b.className = 'act' + (id === 'row-atk' ? ' atk' : '') + (id === 'row-def' ? ' def' : '');
-      b.disabled = !hasGame || g.over || !canUse(g, 'p', key) || locked;
+      b.disabled = !hasGame || g.over || !canUse(g, mySeat, key) || locked;
       b.setAttribute('aria-label', m.name + (m.cost ? '，消耗 ' + m.cost + ' 气' : ''));
       const cost = key === 'charge' ? '+1气' : (key === 'steal' ? '对方攒气+2' : (m.cost === 0 ? '免气' : m.cost + '气'));
       b.innerHTML = '<span>' + m.name + '</span><span class="cost">' + cost + '</span>';
@@ -458,59 +464,14 @@ function render() {
   else $('foot-text').textContent = '选择出招';
 }
 
-// ===== 纯规则模拟（与联机规则一致，仅供 AI 推演，不改 S） =====
-function simulateRound(state, pKey, aKey) {
-  const s = { round: state.round, p: { ...state.p }, a: { ...state.a }, over: false, winner: null };
-  const clamp = v => Math.max(-3, Math.min(CAP, v));
-  if (ATTACKS.includes(pKey) && pKey === aKey) {
-    s.p.qi = 0; s.a.qi = 0; s.round++;
-    return { next: s, over: false, winner: null };
-  }
-  s.p.qi = clamp(s.p.qi - MOVES[pKey].cost);
-  s.a.qi = clamp(s.a.qi - MOVES[aKey].cost);
-  let pg = 0, ag = 0, pcg = 0, acg = 0;
-  if (pKey === 'steal' && aKey !== 'chop') {
-    if (aKey === 'charge') { s.p.qi = clamp(s.p.qi + 2); pg = 2; }
-  }
-  if (aKey === 'steal' && pKey !== 'chop') {
-    if (pKey === 'charge') { s.a.qi = clamp(s.a.qi + 2); ag = 2; }
-  }
-  if (pKey === 'charge') { if (aKey !== 'steal') { s.p.qi = clamp(s.p.qi + 1); pcg = 1; } }
-  if (aKey === 'charge') { if (pKey !== 'steal') { s.a.qi = clamp(s.a.qi + 1); acg = 1; } }
-  function outcome(atk, def, target) {
-    if (atk === 'smallWave') return (def === 'smallShield' || def === 'fence') ? 'blocked' : true;
-    if (atk === 'bigWave') {
-      if (def === 'smallShield') { s[target].ban = s.round + 3; return 'break'; }
-      if (def === 'fence') return 'blocked';
-      return true;
-    }
-    if (atk === 'gun') return def === 'fence' ? 'blocked' : true;
-    return false;
-  }
-  let pr = outcome(pKey, aKey, 'a');
-  let ar = outcome(aKey, pKey, 'p');
-  let clashWinner = null;
-  if (ATTACKS.includes(pKey) && ATTACKS.includes(aKey) && pKey !== aKey) {
-    clashWinner = MOVES[pKey].cost > MOVES[aKey].cost ? 'p' : 'a';
-    if (clashWinner === 'p') { pr = true; ar = false; } else { pr = false; ar = true; }
-  }
-  const pKill = pr === true || (pKey === 'chop' && aKey === 'steal');
-  const aKill = ar === true || (aKey === 'chop' && pKey === 'steal');
-  if (pKill && aKill) { s.over = true; s.winner = 'draw'; }
-  else if (pKill) { s.over = true; s.winner = 'p'; }
-  else if (aKill) { s.over = true; s.winner = 'a'; }
-  if (!s.over) s.round++;
-  return { next: s, over: s.over, winner: s.winner };
-}
-
 // ===== AI 推演核心（预测你的习惯 + 深度搜索） =====
-const aiOtherSeat = s => (s === 'p' ? 'a' : 'p');
-const aiOther = s => (s === 'p' ? 'a' : 'p');
+// AI 推演直接复用规则模块的 resolveRound（不再维护一份重复的模拟）
+const aiSimulateRound = resolveRound;
+const aiOther = otherDuelSeat;
 function aiLegal(state, seat) {
   const u = state[seat];
   return ORDER.filter(k => { const m = MOVES[k]; if (m.cost > 0 && u.qi < m.cost) return false; if (k === 'smallShield' && state.round <= u.ban) return false; if ((k === 'smallShield' || k === 'fence') && state.round <= (u.defBan || 0)) return false; return true; });
 }
-function aiSimulateRound(state, pKey, aKey) { return simulateRound(state, pKey, aKey); }
 
 function aiEvalState(st, me) {
   if (st.over) return st.winner === me ? 1 : (st.winner === 'draw' ? 0 : -1);
@@ -742,8 +703,6 @@ function describeRound(moves, events, seat, oppName) {
     lines.push('你：<b>' + moveName(moves[seat]) + '</b>　' + opp + '：<b>' + moveName(moves[other]) + '</b>');
   }
   for (const e of events || []) {
-    const me = e.by === seat || e.seat === seat || e.loser === seat;
-    const targetMe = e.target === seat;
     if (e.type === 'clash') lines.push('<span class="sp">对波！双方气清零。</span>');
     else if (e.type === 'powerClash') lines.push('<span class="sp">' + (e.by === seat ? '你的' + e.win + '压制了' + opp + '的' : opp + '的' + e.win + '压制了你的') + e.lose + '！</span>');
     else if (e.type === 'win') lines.push(e.by === seat ? '<span class="win">你赢了本局！</span>' : '<span class="lose">' + opp + '赢了本局。</span>');
@@ -751,13 +710,13 @@ function describeRound(moves, events, seat, oppName) {
     else if (e.type === 'blocked') lines.push(e.by === seat
       ? '你的' + MOVES[e.move].name + '被' + (e.def === 'fence' ? '栅栏' : '小盾') + '挡下。'
       : opp + '的' + MOVES[e.move].name + '被' + (e.def === 'fence' ? '栅栏' : '小盾') + '挡下。');
-    else if (e.type === 'shieldBreak') lines.push('<span class="sp">' + (e.by === seat ? '你的大波击碎了' + (targetMe ? '你的' : opp + '的') : opp + '的大波击碎了' + (targetMe ? '你的' : '对手的')) + '小盾，3 回合内禁小盾（未击败对方）！</span>');
+    else if (e.type === 'shieldBreak') lines.push('<span class="sp">' + (e.by === seat ? '你的大波击碎了' + opp + '的小盾' : opp + '的大波击碎了你的小盾') + '，3 回合内禁小盾（未击败对方）！</span>');
     else if (e.type === 'chopKill') lines.push(e.by === seat ? '<span class="win">你一刀剁了偷气的' + opp + '！</span>' : '<span class="lose">' + opp + '一刀剁了偷气的你！</span>');
     else if (e.type === 'steal') lines.push(e.by === seat
       ? (e.gained ? '对方攒气，你偷到 +' + e.gained + ' 气，对方本次 +0 气。' : '对方未攒气，你偷到 0 气。')
       : (e.gained ? '你攒气，' + opp + '偷到 +' + e.gained + ' 气，你本次 +0 气。' : '你未攒气，' + opp + '偷到 0 气。'));
     else if (e.type === 'charge') lines.push(e.by === seat ? '你攒气 +1。' : opp + '攒气 +1。');
-    else if (e.type === 'chargeBlocked') lines.push(e.by === seat ? '你攒气被偷，本次 +0 气。' : opp + '攒气被偷，本次 +0 气。');
+    // chargeBlocked 已由对应的 steal 事件说明，不再重复一行
     else if (e.type === 'timeout') {
       if (e.winner === 'draw') lines.push('<span class="sp">10 秒内双方都未出招，本回合无效（平局）。</span>');
       else lines.push('<span class="sp">10 秒内' + (e.loser === seat ? '你' : opp) + '未出招，本回合判负！</span>');
@@ -1119,7 +1078,7 @@ function describeTeamRound(entry, mySide, profiles, myId) {
   const sideName = side => (side === mySide ? '我方' : '敌方');
   for (const e of entry.events || []) {
     if (e.type === 'charge') lines.push(name(e.by) + ' 攒气 +1。');
-    else if (e.type === 'chargeBlocked') lines.push(name(e.by) + ' 攒气被偷，本次 +0 气。');
+    // chargeBlocked 已由对应的 steal 事件说明
     else if (e.type === 'steal') lines.push(e.gained ? name(e.by) + ' 偷到 ' + name(e.target) + ' 的攒气，+' + e.gained + ' 气（' + name(e.target) + ' 本次 +0）。' : name(e.by) + ' 偷 ' + name(e.target) + ' 未得手（0 气）。');
     else if (e.type === 'blocked') lines.push(name(e.by) + ' 的' + MOVES[e.move].name + '被' + name(e.target) + '的' + (e.def === 'fence' ? '栅栏' : '小盾') + '挡下。');
     else if (e.type === 'shieldBreak') lines.push('<span class="sp">' + name(e.by) + ' 的大波击碎了 ' + name(e.target) + ' 的小盾，3 回合内禁小盾（未击败）！</span>');
@@ -1503,7 +1462,7 @@ function sendMove(key) {
   if (!online.active || !online.opponent) return;
   const g = online.game;
   if (!g || g.over || online.phase !== 'playing' || online.pendingMe) return;
-  if (!canUse(g, 'p', key)) return;
+  if (!canUse(g, myDuelSeat(), key)) return;
   if (!wsSend({ t: 'move', round: g.round, move: key })) {
     setNote('正在重新连接，请稍候再出招…', 'bad');
     ensureSocket().then(() => { wsSend({ t: 'resume', code: online.code, token: online.token, session: user.token }); }).catch(() => {});
