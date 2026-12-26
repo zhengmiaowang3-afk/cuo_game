@@ -2,8 +2,9 @@ import { MOVES, ORDER, CAP, ATTACKS, canUse, resolveRound, newTeamGame, canUseTe
 import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
-const APP_VERSION = '1.4.6';
+const APP_VERSION = '1.4.7';
 const UPDATES = [
+  ['v1.4.7', '称号系统 —— 账户页可切换已解锁称号或自定义称号（最多 8 字），未解锁预设称号不可选，可随时恢复自动称号；全部称号显示改为金色。'],
   ['v1.4.6', '搓团界面调整 —— 修复搓团计时器闪烁；己方与对手卡片缩小，卡面改为左侧头像、右上名字、右下气量，单人 / 多人搓团同步；选目标点击更顺手。'],
   ['v1.4.5', '搓团体验修复 —— 搓团 AI 不再反复小波对撞清零；目标选择改为左己方、右敌方并从上到下排列；计时器改为 00:00 大字并增加行动提示；单机与联机模式切换动画与信息页一致。'],
   ['v1.4.4', '新增「搓团」团队玩法（经典 1v1 与搓团切换；AI 对战每方 1–6 人，联机每队最多 6 人、可自由换队）；每回合前 10 秒选目标、后 5 秒选技能；搓团 AI 全部使用搓区 AI 并支持集火/防具/偷剁协作；信息、账户、登录改为独立页面并加入高斯模糊过渡；每次新版本全屏显示更新公告（可确认或不再显示）。'],
@@ -71,7 +72,7 @@ function updateAccountUI() {
 function profileHTML(p, isMe) {
   const avatar = avatarSrc(p && p.avatar);
   const name = escapeHTML((p && (p.nickname || p.account)) || (isMe ? '你' : '等待对手'));
-  const title = p && p.title ? '<span class="tag">' + escapeHTML(p.title) + '</span>' : '';
+  const title = p && p.title && p.titlePreset !== false ? '<span class="tag title-tag">' + escapeHTML(p.title) + '</span>' : '';
   const sub = p && p.className && p.realName
     ? '<div class="who-sub">' + escapeHTML(p.className + ' ' + p.realName) + '</div>' : '';
   return '<div class="who-id"><img class="who-avatar" src="' + avatar + '" alt=""><div class="who-meta"><b>' + name + '</b>' + sub + '</div>' + title + '</div>';
@@ -229,14 +230,19 @@ function renderAccountPage() {
     return;
   }
   const s = a.stats || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
+  const unlocked = Array.isArray(a.unlockedTitles) ? a.unlockedTitles : TITLES.map(t => t.name);
+  const curTitle = a.title || '';
   const stars = TITLES.map(t => {
-    const cur = t.name === a.title;
-    return '<div class="title-row' + (cur ? ' current' : '') + '"><div><b>' + t.name + '</b><span>' + t.desc + '</span></div><em>' + (cur ? '当前' : (t.req.join(' · '))) + '</em></div>';
+    const can = unlocked.includes(t.name);
+    const cur = t.name === curTitle;
+    return '<div class="title-row' + (cur ? ' current' : '') + (can ? ' unlocked' : ' locked') + '"><div><b class="title-name' + (can ? ' title-tag' : '') + '">' + t.name + '</b><span>' + t.desc + '</span></div>' +
+      (can ? '<button type="button" class="btn title-use' + (cur ? ' on' : '') + '" data-title="' + t.name + '"' + (cur ? ' disabled' : '') + '>' + (cur ? '当前使用' : '使用') + '</button>' : '<em>' + t.req.join(' · ') + '</em>') + '</div>';
   }).join('');
   $('acc-body').innerHTML =
-    '<div class="acc-hero"><img src="' + avatarSrc(a.avatar) + '" alt=""><div><b>' + escapeHTML(a.nickname) + '</b><div class="acc-sub">' + escapeHTML(a.account) + ' · ' + escapeHTML(a.title) + '</div>' + ((a.className || a.realName) ? '<div class="acc-sub">' + escapeHTML([a.className, a.realName].filter(Boolean).join(' ')) + '</div>' : '') + '</div></div>' +
+    '<div class="acc-hero"><img src="' + avatarSrc(a.avatar) + '" alt=""><div><b>' + escapeHTML(a.nickname) + '</b><div class="acc-sub">' + escapeHTML(a.account) + ' · <span class="title-tag">' + escapeHTML(a.title || '菜狗') + '</span></div>' + ((a.className || a.realName) ? '<div class="acc-sub">' + escapeHTML([a.className, a.realName].filter(Boolean).join(' ')) + '</div>' : '') + '</div></div>' +
     '<div class="acc-stats"><div><b>' + s.aiPlayed + '</b><span>AI 对战</span></div><div><b>' + s.aiWins + '</b><span>AI 获胜</span></div><div><b>' + s.onlinePlayed + '</b><span>联机对战</span></div><div><b>' + s.onlineWins + '</b><span>联机获胜</span></div></div>' +
-    '<div class="subhead">称号</div><div class="title-list">' + stars + '</div>' +
+    '<div class="subhead">称号（点击已解锁称号使用，或自定义）</div><div class="title-list">' + stars + '</div>' +
+    '<div class="title-custom"><input class="field" id="acc-title-input" maxlength="8" value="' + escapeHTML(curTitle) + '" placeholder="自定义称号（最多 8 字）"><button type="button" class="btn" id="acc-title-save">设置称号</button><button type="button" class="btn" id="acc-title-auto">自动称号</button></div><div class="auth-error" id="title-error"></div>' +
     '<div class="subhead">修改账户信息</div>' +
     '<form id="acc-form" class="auth-form">' +
     '<label>昵称<input class="field" id="acc-nickname" maxlength="12" value="' + escapeHTML(a.nickname) + '"></label>' +
@@ -271,6 +277,18 @@ function renderAccountPage() {
     } catch (err) { $('acc-error').textContent = '无法连接服务器。'; }
     finally { $('acc-save').disabled = false; }
   };
+  const setTitle = async title => {
+    $('title-error').textContent = '';
+    const res = await api('/api/title', { title });
+    if (!res.ok) { $('title-error').textContent = res.error || '设置失败。'; return; }
+    setSession(user.token, res.account);
+    renderAccountPage();
+    showToast(title ? '称号已更新：' + res.account.title : '已恢复自动称号');
+    if (online.mode === 'online') render();
+  };
+  $('acc-body').querySelectorAll('.title-use').forEach(b => { b.onclick = () => setTitle(b.dataset.title); });
+  $('acc-title-save').onclick = () => setTitle($('acc-title-input').value.trim());
+  $('acc-title-auto').onclick = () => setTitle('');
   $('acc-form').addEventListener('submit', e => { e.preventDefault(); $('acc-save').click(); });
   $('acc-clear-avatar').onclick = async () => {
     const res = await api('/api/avatar', { clear: true });

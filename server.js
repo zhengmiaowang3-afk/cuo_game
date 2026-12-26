@@ -38,6 +38,7 @@ let accounts = [];
 let saveChain = Promise.resolve();
 const SCHEMA_SQL = [
   "CREATE TABLE IF NOT EXISTS cuoshou_accounts (uid TEXT PRIMARY KEY, account TEXT NOT NULL, account_lc TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, pwd TEXT NOT NULL, nickname TEXT NOT NULL, class_name TEXT NOT NULL, real_name TEXT NOT NULL, avatar_mime TEXT NOT NULL DEFAULT '', avatar_data BYTEA, ai_played INT NOT NULL DEFAULT 0, ai_wins INT NOT NULL DEFAULT 0, online_played INT NOT NULL DEFAULT 0, online_wins INT NOT NULL DEFAULT 0, tokens JSONB NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''",
   'DROP INDEX IF EXISTS cuoshou_accounts_name_idx',
   "CREATE UNIQUE INDEX IF NOT EXISTS cuoshou_accounts_name_idx ON cuoshou_accounts (class_name, real_name) WHERE class_name <> '' AND real_name <> ''",
 ];
@@ -48,6 +49,7 @@ function rowToAccount(r) {
     nickname: r.nickname, className: r.class_name, realName: r.real_name,
     avatarMime: r.avatar_mime || '', avatarData: av,
     avatar: av ? '/avatars/' + r.uid + (AVATAR_MIME[r.avatar_mime] || '.png') : '',
+    title: r.title || '',
     stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0 },
     tokens: Array.isArray(r.tokens) ? r.tokens : [],
   };
@@ -90,14 +92,14 @@ async function persistAccounts() {
   }
   for (const a of accounts) {
     await pool.query(
-      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ' +
+      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ' +
       'ON CONFLICT (uid) DO UPDATE SET account=$2, account_lc=$3, salt=$4, pwd=$5, nickname=$6, class_name=$7, real_name=$8, ' +
-      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15',
+      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16',
       [a.uid, a.account, a.account.toLowerCase(), a.salt, a.pwd, a.nickname, a.className, a.realName,
        a.avatarMime || '', a.avatarData || null,
        a.stats.aiPlayed, a.stats.aiWins, a.stats.onlinePlayed, a.stats.onlineWins,
-       JSON.stringify(a.tokens || [])],
+       JSON.stringify(a.tokens || []), a.title || ''],
     );
   }
 }
@@ -156,7 +158,9 @@ function publicAccount(a) {
     uid: a.uid, account: a.account, nickname: a.nickname,
     email: a.account,
     className: a.className, realName: a.realName,
-    avatar: a.avatar || '', title: titleOf(a),
+    avatar: a.avatar || '', title: currentTitle(a),
+    autoTitle: titleOf(a), customTitle: a.title || '',
+    unlockedTitles: unlockedTitles(a),
     stats: { aiPlayed: a.stats.aiPlayed, aiWins: a.stats.aiWins, onlinePlayed: a.stats.onlinePlayed, onlineWins: a.stats.onlineWins },
   };
 }
@@ -171,7 +175,14 @@ const TITLES = [
   { name: '搓祖', check: s => s.aiWins >= 150 && s.onlineWins >= 30 },
   { name: '搓宗', check: s => s.aiWins >= 200 && s.onlineWins >= 50 },
 ];
+function unlockedTitles(a) { return TITLES.filter(x => x.check(a.stats)).map(x => x.name); }
 function titleOf(a) { let t = '菜狗'; for (const x of TITLES) if (x.check(a.stats)) t = x.name; return t; }
+function currentTitle(a) {
+  const custom = a.title || '';
+  if (!custom) return titleOf(a);
+  const isPreset = TITLES.some(x => x.name === custom);
+  return isPreset && !unlockedTitles(a).includes(custom) ? titleOf(a) : custom;
+}
 function findAccount(account) { return accounts.find(a => a.account.toLowerCase() === String(account || '').trim().toLowerCase()); }
 function findByName(className, realName) {
   if (!className || !realName) return null;
@@ -230,7 +241,7 @@ async function handleApi(req, res, url) {
       const a = {
         uid, account: v.account, salt, pwd: hashPwd(v.password, salt),
         nickname: v.nickname, className: v.className, realName: v.realName,
-        avatar: '', avatarMime: '', avatarData: null,
+        avatar: '', avatarMime: '', avatarData: null, title: '',
         stats: { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 }, tokens: [],
       };
       if (msg.avatar) applyAvatar(a, msg.avatarMime, msg.avatar);
@@ -273,6 +284,17 @@ async function handleApi(req, res, url) {
         const okAv = applyAvatar(me, msg.avatarMime, msg.avatar);
         if (!okAv) { httpJson(res, 400, { ok: false, error: '头像格式或大小不支持（PNG/JPG/WebP/GIF，≤512KB）。' }); return true; }
       }
+      await saveAccounts();
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/title' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 1024));
+      const unlocked = unlockedTitles(me);
+      const want = cleanText(msg.title, 8);
+      if (want && TITLES.some(x => x.name === want) && !unlocked.includes(want)) { httpJson(res, 400, { ok: false, error: '该称号尚未解锁。' }); return true; }
+      me.title = want;
       await saveAccounts();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
       return true;
@@ -390,6 +412,7 @@ function seatProfile(seat) {
   return {
     name: seat.nickname, nickname: seat.nickname, account: seat.account, className: seat.className,
     realName: seat.realName, avatar: seat.avatar || '', title: seat.title || '菜狗', uid: seat.uid || '',
+    titlePreset: seat.accountRef ? TITLES.some(x => x.name === seat.title) : true,
   };
 }
 const touch = room => { room.lastActivity = Date.now(); };
@@ -615,7 +638,7 @@ function seatInfo(msg, fallback) {
   const a = sessionAccount(msg);
   return a ? {
     nickname: a.nickname, account: a.account, className: a.className,
-    realName: a.realName, avatar: a.avatar || '', title: titleOf(a), accountRef: a, uid: a.uid,
+    realName: a.realName, avatar: a.avatar || '', title: currentTitle(a), accountRef: a, uid: a.uid,
   } : { nickname: cleanName(msg.name, fallback), account: '', className: '', realName: '', avatar: '', title: '菜狗', uid: '' };
 }
 
