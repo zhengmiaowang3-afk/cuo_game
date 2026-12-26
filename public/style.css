@@ -445,13 +445,6 @@ body.mode-switch .shell,body.mode-switch .dock{filter:blur(12px) saturate(.9);tr
 .online-row .friend-meta b{white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip}
 .chat-realname{font:500 12px var(--sans);color:var(--ink-2);margin-left:4px}
 @supports (overflow-wrap:anywhere){.online-meta{word-break:break-word}}
-/* ===== 强制实名注册全屏提示（不可关闭） ===== */
-.realname-gate{position:fixed;inset:0;z-index:400;display:flex;align-items:center;justify-content:center;padding:28px 22px;background:var(--bg);color:var(--ink);text-align:center}
-.realname-gate[hidden]{display:none}
-.realname-gate-box{width:100%;max-width:560px;display:flex;flex-direction:column;align-items:center;gap:18px}
-.realname-gate-text{margin:0;font:800 clamp(30px,9vw,52px)/1.32 var(--sans);letter-spacing:.02em;color:var(--ink);overflow-wrap:anywhere}
-.realname-gate-sub{margin:0;font:500 clamp(14px,4vw,18px)/1.6 var(--sans);color:var(--ink-2)}
-.realname-gate-go{min-height:48px;padding:0 28px;font-size:16px}
 @media (max-width:420px){.friend-row .btn{padding:0 8px;font-size:11px}.invite-bar{top:calc(8px + env(safe-area-inset-top))}}
 @media (prefers-reduced-motion:reduce){.chat-view,.invite-bar{transition:none}}
 

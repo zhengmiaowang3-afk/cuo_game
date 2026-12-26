@@ -133,8 +133,8 @@
       <label>邮箱<input class="field" id="auth-email" type="email" maxlength="60" autocomplete="email" placeholder="name@example.com" required></label>
       <label>密码<input class="field" id="auth-password" type="password" autocomplete="current-password" placeholder="至少 4 个字符" required></label>
       <label id="auth-nickname-row" hidden>昵称<input class="field" id="auth-nickname" maxlength="12" placeholder="游戏内显示名称"></label>
-      <label id="auth-class-row" hidden>班级（必填）<input class="field" id="auth-class" maxlength="20" placeholder="例如：高三(1)班"></label>
-      <label id="auth-realname-row" hidden>姓名（必填）<input class="field" id="auth-realname" maxlength="12" placeholder="请填写真实姓名"></label>
+      <label id="auth-class-row" hidden>班级（选填）<input class="field" id="auth-class" maxlength="20" placeholder="例如：高三(1)班，可留空"></label>
+      <label id="auth-realname-row" hidden>姓名（选填）<input class="field" id="auth-realname" maxlength="12" placeholder="真实姓名，可留空"></label>
       <div class="auth-error" id="auth-error"></div>
       <button type="submit" class="btn primary wide" id="auth-submit">登录</button>
     </form>
@@ -183,15 +183,6 @@
       <button type="button" class="btn primary" id="update-ok">确认</button>
       <button type="button" class="btn" id="update-ignore">不再显示</button>
     </div>
-  </div>
-</div>
-
-<!-- 强制实名提示：页面打开后 5 秒内全屏展示，无法关闭；用真实班级姓名注册后自动消失 -->
-<div class="realname-gate" id="realname-gate" role="alertdialog" aria-modal="true" aria-live="assertive" aria-label="请使用真实班级姓名注册" hidden>
-  <div class="realname-gate-box">
-    <p class="realname-gate-text">请使用真实班级姓名注册</p>
-    <p class="realname-gate-sub">注册时请填写真实的班级与姓名，否则无法继续使用。</p>
-    <button type="button" class="btn primary realname-gate-go" id="realname-gate-go">去注册</button>
   </div>
 </div>
 
