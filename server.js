@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MOVES, ORDER, ATTACKS, canUse, newGame, resolveRound, TEAM_MAX, newTeamGame, canUseTeam, teamTargets, applyTeamRound } from './public/rules.js';
+import { MOVES, canUse, newGame, resolveRound, TEAM_MAX, newTeamGame, canUseTeam, teamTargets, applyTeamRound } from './public/rules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');

@@ -221,9 +221,3 @@ function pickWeighted(weights, rng) {
   for (const k of keys) { roll -= weights[k]; if (roll <= 0) return k; }
   return keys[keys.length - 1];
 }
-
-export function planTeamRoundFor(game, side, onlyIds, ctx = {}) {
-  return planTeamRound(game, side, { ...ctx, onlyIds });
-}
-
-export { ORDER, MOVES, ATTACKS };

@@ -11,7 +11,6 @@
   --gold:#c48a1c; --gold-ink:#9a680c; --gold-line:rgba(196,138,28,.5); --gold-soft:rgba(224,172,56,.16);
   --panel:#ffffff; --panel-2:#f5f6f8; --field:#ffffff; --field-line:#d7dbe3;
   --shadow:0 1px 2px rgba(20,24,35,.06),0 14px 30px -22px rgba(20,24,35,.35);
-  --radius:14px;
   --num:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
   --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Songti SC","Noto Serif SC",serif;
   --sans:"Figtree","Inter",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
