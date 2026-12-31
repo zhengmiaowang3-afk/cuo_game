@@ -22,16 +22,16 @@ function nowMs() {
   return Number.isFinite(v) && v > 0 ? v : Date.now();
 }
 const LIMITED_TITLES = [
-  { name: '喜气洋洋', desc: '2027年羊年限时称号', start: Date.parse('2027-01-01T00:00:00+08:00'), end: Date.parse('2027-01-31T00:00:00+08:00') },
+  { name: '喜气洋洋', desc: '2027年羊年限时称号', start: Date.parse('2026-12-31T22:00:00+08:00'), end: Date.parse('2027-01-31T00:00:00+08:00') },
 ];
 function limitedTitleClaimable(t, at = nowMs()) { return at >= t.start && at < t.end; }
 // ===== 活动：限时称号领取 + 节日赛事排名 =====
 const NEWYEAR_EVENT = {
-  id: 'newyear2027', kind: 'event', name: '元旦搓手晚会', desc: '2027年1月1日 00:00–08:00 的 AI 搓手与联机搓手排名',
-  start: Date.parse('2027-01-01T00:00:00+08:00'), end: Date.parse('2027-01-01T08:00:00+08:00'),
+  id: 'newyear2027', kind: 'event', name: '元旦搓手晚会', desc: '2026年12月31日 22:00–1月1日 08:00 的 AI 搓手与联机搓手排名',
+  start: Date.parse('2026-12-31T22:00:00+08:00'), end: Date.parse('2027-01-01T08:00:00+08:00'),
 };
 const EVENTS = [
-  { id: 'title-xixiyangyang', kind: 'title', name: '喜气洋洋 · 限时称号', desc: '2027年羊年限时称号', title: '喜气洋洋', start: Date.parse('2027-01-01T00:00:00+08:00'), end: Date.parse('2027-01-31T00:00:00+08:00') },
+  { id: 'title-xixiyangyang', kind: 'title', name: '喜气洋洋 · 限时称号', desc: '2027年羊年限时称号', title: '喜气洋洋', start: Date.parse('2026-12-31T22:00:00+08:00'), end: Date.parse('2027-01-31T00:00:00+08:00') },
   NEWYEAR_EVENT,
 ];
 function eventState(ev, at = nowMs()) {

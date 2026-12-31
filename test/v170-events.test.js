@@ -36,7 +36,7 @@ async function register(srv, email, nickname) {
   assert.equal(r.body.ok, true, JSON.stringify(r.body));
   return { token: r.body.token, uid: r.body.account.uid };
 }
-const EVENT_START = Date.parse('2027-01-01T00:00:00+08:00');
+const EVENT_START = Date.parse('2026-12-31T22:00:00+08:00');
 const EVENT_MID = Date.parse('2027-01-01T03:00:00+08:00');
 const EVENT_END = Date.parse('2027-01-01T09:00:00+08:00');
 
