@@ -328,7 +328,6 @@ async function api(path, body) {
 function avatarSrc(url) { return url || DEFAULT_AVATAR_URL; }
 function updateAccountUI() {
   const a = user.account;
-  $('nav-account').textContent = a ? (a.nickname || a.account) : (guest.active ? '匿名中' : '注册 / 登录');
   const label = $('dock-account-label');
   if (label) label.textContent = a ? '账户' : (guest.active ? '匿名' : '账户');
   const gb = $('auth-guest');
@@ -489,6 +488,7 @@ $('update-ignore').onclick = () => {
 };
 $('update-screen').addEventListener('click', e => { if (e.target === $('update-screen')) hideUpdateScreen(); });
 $('show-update-btn').onclick = () => showUpdateScreen();
+$('open-update-archive').onclick = () => showUpdateScreen();
 if (readUpdateHidden() !== APP_VERSION) showUpdateScreen();
 // ===== 开屏警示卡片：显示 3 秒后自动消失，无法手动关闭 =====
 {
@@ -1119,9 +1119,9 @@ function handleSocialMessage(msg) {
   }
   return false;
 }
-$('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
 if ($('nav-notice')) $('nav-notice').onclick = openNoticePage;
 if ($('nav-events')) $('nav-events').onclick = openEventPage;
+if ($('nav-settings')) $('nav-settings').onclick = () => openSheet('settings-page');
 if ($('event-tab-ai')) $('event-tab-ai').onclick = () => { events.detailKind = 'ai'; renderEventDetail(); loadEventLeaderboard('ai'); };
 if ($('event-tab-online')) $('event-tab-online').onclick = () => { events.detailKind = 'online'; renderEventDetail(); loadEventLeaderboard('online'); };
 if ($('notice-readall')) $('notice-readall').onclick = () => { for (const n of notices.list) n.read = true; saveNotices(); renderNoticePage(); };
@@ -1260,10 +1260,14 @@ function render() {
   renderDots($('a-dots'), opUnit ? opUnit.qi : 0);
   const ps = hasGame && (g.round <= meUnit.ban || g.round <= (meUnit.defBan || 0));
   const as = hasGame && (g.round <= opUnit.ban || g.round <= (opUnit.defBan || 0));
-  $('p-status').textContent = hasGame ? statusText(g, mySeat) : '状态正常';
+  const pTxt = hasGame && ps ? statusText(g, mySeat) : '';
+  const aTxt = hasGame && as ? statusText(g, opSeat) : '';
+  $('p-status').textContent = pTxt;
   $('p-status').className = 'state' + (ps ? ' warn' : '');
-  $('a-status').textContent = hasGame ? statusText(g, opSeat) : '状态正常';
+  $('p-status').hidden = !pTxt;
+  $('a-status').textContent = aTxt;
   $('a-status').className = 'state' + (as ? ' warn' : '');
+  $('a-status').hidden = !aTxt;
   $('round').textContent = hasGame ? '第 ' + g.round + ' 回合' : '等待开局';
 
   const offline = inOnline && (!online.ws || online.ws.readyState !== 1);
@@ -2333,7 +2337,6 @@ function renderOnlineChrome() {
   $('online-entry').hidden = online.active;
   $('online-room').hidden = !online.active;
   if (inOnline && online.kind === 'team') {
-    $('bottom-info').hidden = true;
     $('bottom-online').hidden = online.active;
     $('bottom-room').hidden = !online.active;
     setDock('bottom-online-tab');
@@ -2346,7 +2349,6 @@ function renderOnlineChrome() {
   }
   if (!inOnline) {
     $('foot-text').textContent = '选择出招';
-    $('bottom-info').hidden = false;
     $('bottom-online').hidden = true;
     $('bottom-room').hidden = true;
     setDock('bottom-play');
@@ -2362,7 +2364,6 @@ function renderOnlineChrome() {
     else foot = '选择出招';
   } else foot = '创建或加入房间开始联机';
   $('foot-text').textContent = foot;
-  $('bottom-info').hidden = true;
   $('bottom-online').hidden = online.active;
   $('bottom-room').hidden = !online.active;
   setDock('bottom-online-tab');
@@ -2507,11 +2508,8 @@ try { const st = Number(localStorage.getItem('cuoshou_team_size')); if (st >= 1 
 $('team-size').addEventListener('change', () => { try { localStorage.setItem('cuoshou_team_size', String(team.size)); } catch (e) {} });
 syncModeTabs();
 $('bottom-online-tab').onclick = () => { if (!user.account && !guest.active) { guestIntent = 'online'; showToast('请先注册、登录或选择匿名游玩', true); openSheet('auth-page'); return; } switchMode('online'); };
-$('bottom-info-tab').onclick = () => openSheet('info-page');
-$('bottom-info-tab-dock').onclick = () => openSheet('info-page');
 $('bottom-friends-tab').onclick = () => { renderFriendsPage(); openSheet('friends-page'); };
 $('bottom-account-tab').onclick = () => { renderAccountPage(); openSheet('account-page'); };
-$('nav-info').onclick = () => openSheet('info-page');
 $('online-kind').onchange = () => { if (online.mode === 'online' && !online.active) { online.kind = $('online-kind').value === 'team' ? 'team' : 'duel'; renderOnlineChrome(); render(); } };
 $('create-room').onclick = createRoom;
 $('join-room').onclick = joinRoom;
@@ -2528,8 +2526,6 @@ $('copy-link').onclick = async () => {
     setNote(ok ? '邀请链接已复制：' + link : '复制失败，请手动复制：' + link, ok ? 'ok' : 'bad');
   }
 };
-$('copy-link-bottom').onclick = () => $('copy-link').click();
-$('leave-room-bottom').onclick = leaveRoom;
 $('leave-room').onclick = leaveRoom;
 $('bottom-restart').onclick = () => { if (online.mode === 'online') { leaveRoom(); } else fresh(); };
 
