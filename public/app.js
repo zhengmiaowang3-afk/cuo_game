@@ -49,7 +49,7 @@ const UPDATES = [
   ['v1.4.1', 'AI 更新 —— 难度菜单改名「菜狗 / 入门 / 搓区」；搓区 AI 新增骗招：3 气逼栅栏、对手爱小盾时大波碎盾、对手常攒气时偷气、对手常偷时剁人反偷、对波陷阱与重复惩罚，并改用混合策略出招，对手猜不到下一招（单步耗时约 25ms）。'],
   ['v1.4', '删除所有特殊事件；「偷」改为只能在对方攒气时获得 2 气，其余情况 0 气；新增账户注册登录、头像上传、称号与战绩；底部悬浮操作栏；信息与账户页面。'],
 ];
-const DIFF_NAME = { easy: '菜狗', normal: '入门', hard: '搓区' };
+const DIFF_NAME = { hard: '搓区' };
 
 const online = {
   mode: 'single', kind: 'duel', active: false, ws: null, code: null, token: null, seat: null,
@@ -1156,41 +1156,15 @@ if (window.matchMedia) {
   if (mq.addEventListener) mq.addEventListener('change', () => { if (!localStorage.getItem('cuoshou_theme')) applyTheme(mq.matches ? 'dark' : 'light'); });
 }
 
-// ===== 难度弹窗 =====
-const diffPop = $('diff-pop'), diffBtn = $('diff-btn'), diffMenu = $('diff-menu'), diffLabel = $('diff-label');
+// ===== AI 难度：只保留搓区 =====
 function setDiff(d) {
-  if (!DIFF_NAME[d]) return;
-  $('diff').value = d;
-  diffLabel.textContent = DIFF_NAME[d];
+  $('diff').value = 'hard';
+  const label = $('diff-label');
+  if (label) label.textContent = DIFF_NAME.hard;
   if (online.mode !== 'online') { try { render(); } catch (e) {} }
-  diffMenu.querySelectorAll('.diff-opt').forEach(o => o.setAttribute('aria-selected', String(o.dataset.diff === d)));
-  try { localStorage.setItem('cuoshou_diff', d); } catch (e) {}
+  try { localStorage.removeItem('cuoshou_diff'); } catch (e) {}
 }
-function closeDiff() { diffPop.classList.remove('open'); diffBtn.setAttribute('aria-expanded', 'false'); }
-diffBtn.onclick = e => {
-  e.stopPropagation();
-  const open = diffPop.classList.toggle('open');
-  diffBtn.setAttribute('aria-expanded', String(open));
-  if (open) { const cur = diffMenu.querySelector('.diff-opt[aria-selected="true"]') || diffMenu.firstElementChild; cur && cur.focus(); }
-};
-diffMenu.querySelectorAll('.diff-opt').forEach(o => {
-  o.onclick = e => { e.stopPropagation(); setDiff(o.dataset.diff); closeDiff(); diffBtn.focus(); };
-  o.addEventListener('keydown', e => {
-    const opts = [...diffMenu.querySelectorAll('.diff-opt')];
-    const i = opts.indexOf(o); let j = i;
-    if (e.key === 'ArrowDown') j = (i + 1) % opts.length;
-    else if (e.key === 'ArrowUp') j = (i + opts.length - 1) % opts.length;
-    else if (e.key === 'Home') j = 0;
-    else if (e.key === 'End') j = opts.length - 1;
-    else if (e.key === 'Escape') { closeDiff(); diffBtn.focus(); e.preventDefault(); return; }
-    else if (e.key === 'Enter' || e.key === ' ') { setDiff(o.dataset.diff); closeDiff(); diffBtn.focus(); e.preventDefault(); return; }
-    else return;
-    e.preventDefault(); opts[j].focus();
-  });
-});
-document.addEventListener('click', e => { if (!diffPop.contains(e.target)) closeDiff(); });
-let savedDiff = null; try { savedDiff = localStorage.getItem('cuoshou_diff'); } catch (e) {}
-setDiff(savedDiff && DIFF_NAME[savedDiff] ? savedDiff : 'normal');
+setDiff('hard');
 
 // ===== 状态 =====
 let S = { round: 1, p: { qi: 0, ban: 0, defBan: 0 }, a: { qi: 0, ban: 0, defBan: 0 }, hist: [], aiHist: [], over: false };
@@ -1276,7 +1250,7 @@ function render() {
   $('p-who').innerHTML = profileHTML(meProfile, true);
   $('a-who').innerHTML = inOnline
     ? profileHTML(online.opponent, false)
-    : '<div class="who-id"><img class="who-avatar" src="' + DEFAULT_AVATAR_URL + '" alt=""><div class="who-meta"><b>AI</b></div><span class="tag">' + escapeHTML(DIFF_NAME[$('diff').value] || '入门') + '</span></div>';
+    : '<div class="who-id"><img class="who-avatar" src="' + DEFAULT_AVATAR_URL + '" alt=""><div class="who-meta"><b>AI</b></div><span class="tag">' + escapeHTML(DIFF_NAME.hard) + '</span></div>';
   // 联机座位可能是 p 或 a：左侧始终显示「我」，右侧显示「对手」
   const mySeat = myDuelSeat(), opSeat = otherDuelSeat(mySeat);
   const meUnit = hasGame ? g[mySeat] : null, opUnit = hasGame ? g[opSeat] : null;
@@ -1453,18 +1427,15 @@ function aiTerminalValue(st, me, depth) {
   return 0;
 }
 
+// 只保留搓区 AI（唯一难度）
 const AI_CFG = {
-    easy: { random: true },
-    normal: { model: 0.55, searchOppModel: 0.35, depth: 2, explore: 0.05 },
     hard: { model: 0.86, searchOppModel: 0.50, depth: 3, explore: 0.06, schemes: true, temp: 0.05, beamOpp: 4 },
-    master: { model: 0.88, searchOppModel: 0.45, depth: 3, explore: 0.10 },
 };
 
 function aiChooseRaw(st, seat, histOpp, histSelf, diff = 'hard', rng = Math.random) {
-  const cfg = AI_CFG[diff] || AI_CFG.hard;
+  const cfg = AI_CFG.hard;
   const my = aiLegal(st, seat);
   if (!my.length) return 'charge';
-  if (cfg.random) return my[Math.floor(rng() * my.length)];
   const op = aiOther(seat);
   const oppLegal = aiLegal(st, op);
   const effModel = cfg.model * Math.min(1, histOpp.length / 5);
@@ -1485,8 +1456,8 @@ function aiChooseRaw(st, seat, histOpp, histSelf, diff = 'hard', rng = Math.rand
       }
       ev += q[om] * v;
     }
-    if (cfg.schemes) {
-      // 搓区专属招数（其余难度维持原有简单启发式）
+    {
+      // 搓区专属招数
       // 3 气逼栅栏：我方 3 气时用枪施压；若对手并不常防，则继续攒气骗他出栅栏
       const fenceFear = q.fence || 0;
       if (am === 'gun' && myQ >= 3) ev += 0.006 + fenceFear * 0.05;
@@ -1509,41 +1480,24 @@ function aiChooseRaw(st, seat, histOpp, histSelf, diff = 'hard', rng = Math.rand
       if (ATTACKS.includes(am)) ev += (q[am] || 0) * 0.02;
       // 惩罚重复：上一回合刚出过的招降权，避免被摸清套路
       if (histSelf.length && histSelf[histSelf.length - 1] === am) ev -= 0.02;
-    } else {
-      // 资源自适应偏好：有枪优先枪（若能赢）；对手3气时稍偏好栅栏；无气时偏好攒/偷
-      if (am === 'gun' && myQ >= 3) ev += 0.012;
-      if (am === 'bigWave' && myQ >= 2) ev += 0.005;
-      if (am === 'fence' && opQ >= 2) ev += 0.010;
-      if (am === 'smallShield' && opQ >= 1 && !(st[seat].ban >= st.round)) ev += 0.004;
-      if (am === 'charge' && myQ < 1) ev += 0.006;
-      // 新偷规则：对手攒气概率越高越值得偷；自身攒气怕被偷
-      if (am === 'steal') ev += (q.charge || 0) * 0.05 - 0.006;
-      if (am === 'charge') ev -= (q.steal || 0) * 0.03;
     }
     scored.push({ k: am, ev });
   }
   scored.sort((x, y) => y.ev - x.ev);
-  if (cfg.schemes) {
-    // 混合策略：按温度对相近期望的候选加权抽样，对手猜不到下一招
-    const best = scored[0].ev;
-    const weights = scored.map(s => Math.exp((s.ev - best) / (cfg.temp || 0.05)));
-    let tot = weights.reduce((a, b) => a + b, 0);
-    let roll = rng() * tot;
-    for (let i = 0; i < scored.length; i++) { roll -= weights[i]; if (roll <= 0) return scored[i].k; }
-    return scored[0].k;
-  }
-  if (rng() < cfg.explore) return scored[Math.floor(rng() * Math.min(scored.length, 3))].k;
+  // 混合策略：按温度对相近期望的候选加权抽样，对手猜不到下一招
+  const best = scored[0].ev;
+  const weights = scored.map(s => Math.exp((s.ev - best) / (cfg.temp || 0.05)));
+  const tot = weights.reduce((a, b) => a + b, 0);
+  let roll = rng() * tot;
+  for (let i = 0; i < scored.length; i++) { roll -= weights[i]; if (roll <= 0) return scored[i].k; }
   return scored[0].k;
 }
 
 function chooseAI() {
-  const diff = $('diff').value;
   const seat = 'a';
-  const cfg = AI_CFG[diff] || AI_CFG.normal;
   const my = aiLegal(S, seat);
   if (!my.length) return 'charge';
-  if (cfg.random) return my[Math.floor(Math.random() * my.length)];
-  return aiChooseRaw(S, seat, S.hist, S.aiHist, diff);
+  return aiChooseRaw(S, seat, S.hist, S.aiHist, 'hard');
 }
 
 // ===== 战报翻译：seat 是「你」的座位，oppName 是对手称呼 =====

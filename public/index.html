@@ -31,12 +31,7 @@
     <div class="top-tools">
       <span class="round" id="round">第 1 回合</span>
       <div class="diff-pop" id="diff-pop">
-        <button type="button" class="diff-btn" id="diff-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="难度设置"><svg class="ico diff-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 21 12 12 21 3 12z"/></svg><span id="diff-label">入门</span><svg class="ico diff-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
-        <div class="diff-menu" id="diff-menu" role="listbox" aria-label="选择难度">
-          <button type="button" class="diff-opt" role="option" data-diff="easy" aria-selected="false"><b>菜狗</b><span>随机出招，最好欺负</span></button>
-          <button type="button" class="diff-opt" role="option" data-diff="normal" aria-selected="true"><b>入门</b><span>会看你的习惯，但不多</span></button>
-          <button type="button" class="diff-opt" role="option" data-diff="hard" aria-selected="false"><b>搓区</b><span>满身骗招：逼栅栏、碎盾、反偷剁人</span></button>
-        </div>
+        <span class="diff-btn diff-fixed" id="diff-btn" aria-label="当前 AI：搓区"><svg class="ico diff-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 21 12 12 21 3 12z"/></svg><span id="diff-label">搓区</span></span>
       </div>
       <button type="button" id="theme-btn" aria-label="切换深浅色" title="切换深浅色"><svg class="ico theme-ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.4M12 19.6V22M2 12h2.4M19.6 12H22M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7"/></svg><svg class="ico theme-ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
     </div>
@@ -130,7 +125,7 @@
   <button type="button" id="bottom-info-tab-dock"><svg class="ico dock-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4"/><path d="M12 11v5.2"/><circle cx="12" cy="7.9" r="1" fill="currentColor" stroke="none"/></svg><span>信息</span></button>
   <button type="button" id="bottom-account-tab"><svg class="ico dock-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.2" r="3.8"/><path d="M4.6 20c1.2-4 4-6 7.4-6s6.2 2 7.4 6"/></svg><span id="dock-account-label">账户</span></button>
 </nav>
-<input type="hidden" id="diff" value="normal">
+<input type="hidden" id="diff" value="hard">
 
 <div class="page" id="auth-page" role="dialog" aria-modal="true" aria-label="账户登录注册" hidden>
   <div class="page-head"><button type="button" class="page-back" data-close-page="auth-page" aria-label="返回"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>返回</button><h2 id="auth-title">登录账户</h2></div>
