@@ -15,7 +15,7 @@ const ROUND_MS = Number(process.env.ROUND_MS) || 10000;
 const TARGET_MS = Number(process.env.TARGET_MS) || 10000;
 const SKILL_MS = Number(process.env.SKILL_MS) || 5000;
 const FX_MS = process.env.FX_MS !== undefined ? Math.max(0, Number(process.env.FX_MS) || 0) : 3000;
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 const RATING_LABELS = ['拉完了', 'NPC', '人上人', '顶级', '夯'];
 function nowMs() {
   const v = Number(process.env.CUOSHOU_NOW_MS);

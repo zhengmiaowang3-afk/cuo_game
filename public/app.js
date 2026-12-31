@@ -3,7 +3,7 @@ import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 const UPDATE_KINDS = { major: '主要更新', feature: '功能更新', extension: '扩展更新', fix: '修复更新' };
 const RATING_OPTIONS = [
   { score: 5, label: '夯', cls: 'r5' },
@@ -13,6 +13,13 @@ const RATING_OPTIONS = [
   { score: 1, label: '拉完了', cls: 'r1' },
 ];
 const UPDATES = [
+  {
+    version: 'v1.7.1',
+    sections: [
+      { kind: 'feature', items: ['对战记录可以点击标题折叠或展开，默认保持展开。', '开屏警示卡片新增「不再提示」，点击后不再显示。'] },
+      { kind: 'fix', items: ['修复底栏触摸后可能同时高亮两个按钮的问题。', '修复联机对局切不回单机 AI 对战的问题；搓团模式下点底栏「对战」也能回到经典 1v1。'] },
+    ],
+  },
   {
     version: 'v1.7.0',
     sections: [
@@ -490,13 +497,23 @@ $('update-screen').addEventListener('click', e => { if (e.target === $('update-s
 $('show-update-btn').onclick = () => showUpdateScreen();
 $('open-update-archive').onclick = () => showUpdateScreen();
 if (readUpdateHidden() !== APP_VERSION) showUpdateScreen();
-// ===== 开屏警示卡片：显示 3 秒后自动消失，无法手动关闭 =====
+// ===== 开屏警示卡片：显示 3 秒后自动消失；点「不再提示」后记住不再显示 =====
 {
   const notice = $('notice-screen');
   if (notice) {
-    notice.hidden = false;
-    const t = setTimeout(() => { notice.hidden = true; }, 3000);
-    t.unref?.();
+    let hidden = false;
+    try { hidden = localStorage.getItem('cuoshou_notice_hidden') === '1'; } catch (e) {}
+    if (!hidden) {
+      notice.hidden = false;
+      const t = setTimeout(() => { notice.hidden = true; }, 3000);
+      t.unref?.();
+      const ignore = $('notice-ignore');
+      if (ignore) ignore.onclick = () => {
+        try { localStorage.setItem('cuoshou_notice_hidden', '1'); } catch (e) {}
+        clearTimeout(t);
+        notice.hidden = true;
+      };
+    }
   }
 }
 function showToast(text, bad) {
@@ -2454,7 +2471,6 @@ function switchMode(mode) {
   if (online.mode === 'online' && (online.active || online.token)) leaveRoom();
   pageSwitchBlur();
   online.mode = mode;
-  closeDiff();
   if (mode === 'online') {
     online.kind = $('online-kind') && $('online-kind').value === 'team' ? 'team' : 'duel';
     try {
@@ -2486,7 +2502,10 @@ function switchMode(mode) {
   }
 }
 
-$('bottom-play').onclick = () => switchMode('single');
+$('bottom-play').onclick = () => {
+  if (online.mode === 'single' && team.singleOn) { $('single-duel-tab').click(); return; }
+  switchMode('single');
+};
 $('single-duel-tab').onclick = () => {
   if (online.mode !== 'single') switchMode('single');
   const wasTeam = team.singleOn;

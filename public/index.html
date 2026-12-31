@@ -88,10 +88,10 @@
       <span id="foot-text">选择出招</span>
     </div>
   </section>
-  <div class="panel log-wrap">
-    <div class="sec">对战记录</div>
+  <details class="panel log-wrap" id="log-wrap" open>
+    <summary class="sec">对战记录</summary>
     <div class="log" id="log" aria-live="polite"></div>
-  </div>
+  </details>
   <div class="acts">
     <div class="group"><div class="sec">运营</div><div class="row" id="row-econ"></div></div>
     <div class="group"><div class="sec">攻击</div><div class="row" id="row-atk"></div></div>
@@ -108,7 +108,7 @@
     </div>
   </div>
   <details class="rules"><summary>查看规则</summary><div class="rules-body"><p><b>基础</b>：开局各 0 气；攒气 +1；偷：只能趁对方攒气时偷，成功自己 +2 气（对方本次 +0 气），其余情况偷到 0 气；剁(免)：对方偷气时直接将其杀死。</p><p><b>攻击</b>：小波(1)命中即胜，被小盾/栅栏挡；大波(2)命中即胜，打小盾只击碎并禁小盾 3 回合（不击败），被栅栏挡；枪(3)命中即胜，被栅栏挡。</p><p><b>防御</b>：小盾(免)挡小波；栅栏(1)挡所有攻击。</p><p><b>对撞</b>：对波（相同攻击）双方气清零；不同攻击对撞，强招（枪＞大波＞小波）击败弱招，没有平局。</p><p><b>联机</b>：双方同时出招，各自出招前互不可见；每回合限时 10 秒，超时未出招判负（双方都未出招则平局）；断线后座位保留 2 分钟，超时判负。</p><p><b>搓团</b>（每方最多 6 人）：每回合前 10 秒选择技能作用目标，后 5 秒选择技能；攒气、剁、小盾、栅栏不用选目标（可跳过），偷与三种攻击仍需指定目标；目标阶段超时按第一个存活敌人，技能阶段超时按攒气，不判负。同一目标可被多人选中，防具可挡住所有人对自己的攻击；小盾、栅栏、大波破盾与其他规则同经典对战；剁是群剁，剁死所有正在偷气的敌人；偷只从以其为目标的攒气者处偷到气；偷袭：敌方一人大波击碎我方小盾后，另一名敌方单位再攻击同一目标，直接判定该目标阵亡；双方互为目标且都出攻击时才会对撞；一方全员阵亡或人数归零则对方胜，双方同时归零为平局。</p></div></details>
-  <footer class="update-note"><div class="update-head">更新公告 · v1.7.0</div><div class="update-body" id="update-archive"><p><b>v1.7.0</b>：活动页、元旦搓手晚会与特效播放优化。</p><button type="button" class="link-btn update-more" id="open-update-archive">查看全部更新记录</button></div></footer>
+  <footer class="update-note"><div class="update-head">更新公告 · v1.7.1</div><div class="update-body" id="update-archive"><p><b>v1.7.1</b>：对战记录可折叠、开屏提示可不再提示，修复底栏高亮与切回 AI 对战。</p><button type="button" class="link-btn update-more" id="open-update-archive">查看全部更新记录</button></div></footer>
 </div>
 <nav class="dock" aria-label="底部导航">
   <button type="button" id="bottom-play" aria-selected="true"><svg class="ico dock-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 3.5l17.5 6.8-7.2 3.6-3.3 7.1z"/></svg><span>对战</span></button>
@@ -175,7 +175,7 @@
       <div><span>作者 GitHub</span><a href="https://github.com/zhengmiaowang3-afk" target="_blank" rel="noopener">https://github.com/zhengmiaowang3-afk</a></div>
       <div><span>仓库地址</span><a href="https://github.com/zhengmiaowang3-afk/cuo_game" target="_blank" rel="noopener">https://github.com/zhengmiaowang3-afk/cuo_game</a></div>
       <div><span>作者联系方式</span><a href="mailto:zhizhang_retard@outlook.com">zhizhang_retard@outlook.com</a></div>
-      <div><span>当前版本</span><b>1.7.0</b></div>
+      <div><span>当前版本</span><b>1.7.1</b></div>
     </div>
     <details class="rules info-help"><summary>去哪找这些功能</summary><div class="rules-body">
       <p><b>好友与聊天</b>：底栏「好友」页可查看 UID、加好友、聊天与邀请。</p>
@@ -209,7 +209,7 @@
 
 <div class="update-screen" id="update-screen" role="dialog" aria-modal="true" aria-label="版本更新公告" hidden>
   <div class="update-panel">
-    <div class="update-panel-head"><span class="tag">版本公告</span><h2 id="update-title">更新公告 · v1.7.0</h2></div>
+    <div class="update-panel-head"><span class="tag">版本公告</span><h2 id="update-title">更新公告 · v1.7.1</h2></div>
     <div class="update-panel-body" id="update-list"></div>
     <hr class="update-sep">
     <div class="update-rating" id="update-rating"></div>
@@ -220,7 +220,7 @@
   </div>
 </div>
 
-<!-- 开屏警示卡片：显示 3 秒后自动消失，无法手动关闭 -->
+<!-- 开屏警示卡片：显示 3 秒后自动消失，可点「不再提示」永久关闭 -->
 <div class="notice-screen" id="notice-screen" role="alertdialog" aria-modal="true" aria-live="assertive" aria-label="游玩警示" hidden>
   <div class="notice-card">
     <svg class="notice-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -229,6 +229,7 @@
       <circle cx="12" cy="17.5" r="1.15" fill="currentColor"/>
     </svg>
     <div class="notice-lines"><p>不要在学校玩</p><p>不要对外宣传</p><p>务必用实名注册</p></div>
+    <button type="button" class="btn notice-ignore" id="notice-ignore">不再提示</button>
   </div>
 </div>
 
