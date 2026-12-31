@@ -1357,11 +1357,20 @@ function planSingleTeamAI() {
   team.aiPlan = { targets, moves };
 }
 function singleTeamSubmitTarget(target) {
-  if (team.stage !== 'target' || !team.game || team.game.over || !team.active) return;
+  if ((team.stage !== 'target' && team.stage !== 'skill') || !team.game || team.game.over || !team.active) return;
   const g = team.game;
   if (!g.units[team.playerId] || !g.units[team.playerId].alive) return;
   const myEnemies = teamTargets(g, team.playerId);
   if (!myEnemies.includes(target)) return;
+  if (team.stage === 'skill') {
+    if (team.myMove) return;
+    if (team.myTarget === target) return;
+    team.myTarget = target;
+    team.targets = { ...team.aiPlan.targets, [team.playerId]: target };
+    addLog('r', '目标已改为：' + teamIdName(team.playerId) + ' → ' + teamIdName(target) + '。');
+    render();
+    return;
+  }
   team.myTarget = target;
   team.targets = { ...team.aiPlan.targets, [team.playerId]: target };
   team.stage = 'skill';
@@ -1461,9 +1470,9 @@ function renderTeamBoard(g, profiles) {
       const enemy = !mine;
       const alive = u ? u.alive : true;
       const qi = u ? u.qi : 0;
-      const canPick = enemy && alive && stage === 'target' && !(g && g.over) && (onlineOn
-        ? online.phase === 'playing' && !online.pendingMe && canTarget(id)
-        : team.active && !team.myTarget && canTarget(id));
+      const canPick = enemy && alive && !(g && g.over) && (onlineOn
+        ? online.phase === 'playing' && canTarget(id) && (stage === 'target' || (stage === 'skill' && !online.pendingMe))
+        : team.active && canTarget(id) && (team.stage === 'target' || (team.stage === 'skill' && !team.myMove)));
       const chosen = selectedTarget === id;
       const banned = !!(u && g && (g.round <= u.ban || g.round <= (u.defBan || 0)));
       const statusText = alive ? (banned ? teamStatusText(u, g || { round: 1 }) : '') : '已阵亡';
@@ -1584,6 +1593,11 @@ function describeTeamRound(entry, mySide, profiles, myId) {
     return p.nickname || p.name || id;
   };
   const sideName = side => (side === mySide ? '我方' : '敌方');
+  const moves = entry.moves || {};
+  const invalid = entry.invalid || {};
+  const moveNames = Object.keys(moves).map(id => name(id) + ' ' + (MOVES[moves[id] && moves[id].move] ? MOVES[moves[id].move].name : '未出招'));
+  if (moveNames.length && entry.reason !== 'empty' && entry.reason !== 'disconnect') lines.push('出招：' + moveNames.join('、') + '。');
+  for (const id of Object.keys(invalid)) lines.push(name(id) + ' 的' + (MOVES[invalid[id]] ? MOVES[invalid[id]].name : invalid[id]) + ' 当前不可用，已按攒气处理。');
   for (const e of entry.events || []) {
     if (e.type === 'charge') lines.push(name(e.by) + ' 攒气 +1。');
     // chargeBlocked 已由对应的 steal 事件说明
@@ -1599,14 +1613,18 @@ function describeTeamRound(entry, mySide, profiles, myId) {
     else if (e.type === 'bothEmpty') lines.push('<span class="sp">双方同时全灭（平局）。</span>');
     else if (e.type === 'teamEmpty') lines.push('<span class="sp">' + (e.side === mySide ? '我方' : '敌方') + '已无人在场。</span>');
   }
+  const decisive = (entry.events || []).some(e => ['charge', 'steal', 'blocked', 'shieldBreak', 'hit', 'chopKill', 'teamClash', 'powerClash'].includes(e.type));
+  if (moves && Object.keys(moves).length && !decisive && entry.reason === 'play') lines.push('<span class="sp">本回合双方均未交战（防御/未命中）。</span>');
   return lines;
 }
 function sendTeamTarget(target) {
   if (online.mode !== 'online' || online.kind !== 'team') return;
-  if (online.phase !== 'playing' || online.stage !== 'target' || online.pendingMe) return;
+  if (online.phase !== 'playing' || (online.stage !== 'target' && online.stage !== 'skill')) return;
+  if (online.stage === 'skill' && online.pendingMe) return;
   if (!online.game || !teamTargets(online.game, online.seat).includes(target)) return;
   if (!wsSend({ t: 'target', round: online.game.round, target })) { setNote('正在重新连接，请稍候再选目标…', 'bad'); return; }
-  online.selectedTarget = target; online.yourTarget = target; online.pendingMe = true;
+  online.selectedTarget = target; online.yourTarget = target;
+  if (online.stage === 'target') online.pendingMe = true;
   render();
 }
 function sendTeamMove(key) {

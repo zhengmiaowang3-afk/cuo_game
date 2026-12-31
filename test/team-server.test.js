@@ -124,9 +124,9 @@ test('team: 目标阶段→技能阶段→结算全流程与校验', async () =>
   assert.equal(e2.code, 'BAD_TARGET');
   host.send({ t: 'target', round: 1, target: 'B1' });
   await a2.waitFor(m => m.t === 'room' && m.kind === 'team' && m.yourPending === false && m.targetCount === 1);
+  // 目标阶段可以重新选择/确认目标，不再报 ALREADY_TARGETED
   host.send({ t: 'target', round: 1, target: 'B1' });
-  const e3 = await host.waitFor(m => m.t === 'error');
-  assert.equal(e3.code, 'ALREADY_TARGETED');
+  await host.waitFor(m => m.t === 'room' && m.kind === 'team' && m.yourTarget === 'B1');
   // 选技能阶段未到
   host.send({ t: 'move', round: 1, move: 'charge' });
   const e4 = await host.waitFor(m => m.t === 'error');
@@ -190,6 +190,10 @@ test('team: 2v2 集火同一目标攻击与全灭结束；再来一局需全员�
   assert.ok(r3.events.some(e => e.type === 'win' && e.side === 'A'));
   const overRoom = await h.waitFor(m => m.t === 'room' && m.phase === 'over');
   assert.equal(overRoom.again.total, 3);
+  // 终结回合只写入一条历史（不因 finishTeam 重复追加）
+  assert.equal(overRoom.history.length, 3);
+  assert.equal(overRoom.history.filter(x => x.over).length, 1);
+  assert.equal(overRoom.history[overRoom.history.length - 1].round, 3);
   // 再来一局需全员：只有 2 人点 → 不重开；3 人都点 → 重开
   h.send({ t: 'again' }); a2.send({ t: 'again' });
   await wait(150);
@@ -241,4 +245,47 @@ test('team: 重连恢复座位与阶段；大厅房主离开转移', async () =>
   const moved = await j.waitFor(m => m.t === 'room' && m.host === m.seat, 2000);
   assert.equal(moved.host, moved.seat);
   h.close(); b2.close(); j.close();
+});
+
+test('team: 技能阶段未出招可切换目标，出招后拒绝切换', async () => {
+  const srv = await startServer();
+  const { c: a, room } = await createTeam(srv, '甲');
+  const { c: b1 } = await joinTeam(srv, room.code, 'B', '乙');
+  const { c: b2 } = await joinTeam(srv, room.code, 'B', '丙');
+  a.send({ t: 'start' });
+  const st = await a.waitFor(m => m.t === 'room' && m.phase === 'playing' && m.stage === 'target');
+  a.send({ t: 'target', round: 1, target: 'B1' });
+  b1.send({ t: 'target', round: 1, target: 'A1' });
+  b2.send({ t: 'target', round: 1, target: 'A1' });
+  const skill = await a.waitFor(m => m.t === 'room' && m.stage === 'skill' && m.game.round === 1);
+  assert.equal(skill.targets.A1, 'B1');
+  // 未出招前切换目标
+  a.send({ t: 'target', round: 1, target: 'B2' });
+  const switched = await a.waitFor(m => m.t === 'room' && m.stage === 'skill' && m.targets && m.targets.A1 === 'B2');
+  assert.equal(switched.yourTarget, 'B2');
+  a.send({ t: 'move', round: 1, move: 'charge' });
+  a.send({ t: 'target', round: 1, target: 'B1' });
+  const err = await a.waitFor(m => m.t === 'error');
+  assert.equal(err.code, 'ALREADY_MOVED');
+  a.close(); b1.close(); b2.close();
+});
+
+test('team: 联机双方都出小盾时按小盾结算，不变成攒气也不加气', async () => {
+  const srv = await startServer();
+  const { c: a, room } = await createTeam(srv, '甲');
+  const { c: b } = await joinTeam(srv, room.code, 'B', '乙');
+  a.send({ t: 'start' });
+  await a.waitFor(m => m.t === 'room' && m.phase === 'playing' && m.stage === 'target');
+  a.send({ t: 'target', round: 1, target: 'B1' });
+  b.send({ t: 'target', round: 1, target: 'A1' });
+  await a.waitFor(m => m.t === 'room' && m.stage === 'skill' && m.game.round === 1);
+  a.send({ t: 'move', round: 1, move: 'smallShield' });
+  b.send({ t: 'move', round: 1, move: 'smallShield' });
+  const res = await a.waitFor(m => m.t === 'roundResult');
+  assert.equal(res.moves.A1.move, 'smallShield');
+  assert.equal(res.moves.B1.move, 'smallShield');
+  assert.equal(res.state.units.A1.qi, 0);
+  assert.equal(res.state.units.B1.qi, 0);
+  assert.equal(res.events.some(e => e.type === 'charge'), false);
+  a.close(); b.close();
 });

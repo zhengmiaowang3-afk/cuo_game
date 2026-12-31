@@ -1290,14 +1290,19 @@ function settleTeamRound(room) {
   }
   const before = room.game;
   const res = applyTeamRound(before, actions);
-  for (const id of alive) actions[id] = { target: actions[id].target, move: actions[id].move };
   room.game = res.next;
-  const entry = { round: before.round, moves: actions, targets: { ...room.targets }, events: res.events, state: res.next, over: res.over, winner: res.winner, reason: 'play' };
+  const entry = {
+    round: before.round,
+    moves: res.actions || actions,
+    targets: Object.fromEntries(Object.entries(res.actions || actions).map(([id, a]) => [id, a.target])),
+    events: res.events, state: res.next, over: res.over, winner: res.winner, reason: 'play',
+  };
+  if (res.invalid && Object.keys(res.invalid).length) entry.invalid = res.invalid;
   pushHistory(room, entry);
   stopRoundTimer(room);
   room.pendingTargets = {}; room.pendingMoves = {}; room.targets = {};
   room.again = {};
-  if (res.over) { finishTeam(room, entry); return; }
+  if (res.over) { finishTeam(room, entry, { recorded: true }); return; }
   room.stage = 'target';
   room.phase = 'playing';
   room.remaining = TARGET_MS;
@@ -1307,13 +1312,13 @@ function settleTeamRound(room) {
   broadcastView(room);
 }
 
-function finishTeam(room, entry) {
+function finishTeam(room, entry, { recorded = false } = {}) {
   stopRoundTimer(room);
   room.pendingTargets = {}; room.pendingMoves = {}; room.targets = {}; room.again = {};
   room.phase = 'over';
   room.game = { ...room.game, over: true, winner: entry.winner };
-  const last = { round: room.game.round, moves: entry.moves || null, events: entry.events, state: room.game, over: true, winner: entry.winner, reason: entry.reason };
-  if (!room.history.length || room.history[room.history.length - 1] !== last) pushHistory(room, last);
+  const last = recorded ? entry : { round: room.game.round, moves: entry.moves || null, events: entry.events, state: room.game, over: true, winner: entry.winner, reason: entry.reason };
+  if (!recorded) pushHistory(room, last);
   touch(room);
   bumpTeamStats(room, entry.winner);
   broadcast(room, { t: 'roundResult', ...last, msLeft: null });
@@ -1346,12 +1351,19 @@ function handleTeamTarget(ws, msg) {
   const fail = (code, message) => { send(ws, { t: 'error', code, message }); send(ws, teamView(room, seat)); };
   if (room.seats[seat]?.ws !== ws) { fail('NOT_IN_ROOM', '你不在房间中。'); return; }
   if (room.phase !== 'playing') { fail('NOT_PLAYING', '对局未在进行中。'); return; }
-  if (room.stage !== 'target') { fail('WRONG_STAGE', '现在不是选择目标阶段。'); return; }
+  if (room.stage !== 'target' && room.stage !== 'skill') { fail('WRONG_STAGE', '现在不是选择目标阶段。'); return; }
   if (!room.game.units[seat]?.alive) { fail('DEAD', '你的角色已阵亡。'); return; }
   if (msg.round !== room.game.round) { fail('WRONG_ROUND', '回合已变化，请重试。'); return; }
   const target = msg.target;
   if (!teamTargets(room.game, seat).includes(target)) { fail('BAD_TARGET', '目标必须是存活的敌人。'); return; }
-  if (room.pendingTargets[seat]) { fail('ALREADY_TARGETED', '本回合已选择目标。'); return; }
+  if (room.stage === 'skill') {
+    if (room.pendingMoves[seat]) { fail('ALREADY_MOVED', '本回合已出招，不能更换目标。'); return; }
+    room.targets[seat] = target;
+    room.pendingTargets[seat] = target;
+    touch(room);
+    broadcastView(room);
+    return;
+  }
   room.pendingTargets[seat] = target;
   touch(room);
   maybeAdvanceTeam(room);

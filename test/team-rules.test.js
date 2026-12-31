@@ -120,3 +120,36 @@ test('team: 随机推演 300 回合状态合法且阵亡者不再行动', () => 
     assert.ok(['A', 'B', 'draw', null].includes(game.winner));
   }
 });
+
+test('team: 双方都出小盾不产生攒气，动作保留为小盾', () => {
+  const game = g({ A: ['A1'], B: ['B1'] }, { A1: { qi: 1 }, B1: { qi: 1 } });
+  const res = applyTeamRound(game, { A1: { target: 'B1', move: 'smallShield' }, B1: { target: 'A1', move: 'smallShield' } });
+  assert.equal(res.events.filter(e => e.type === 'charge').length, 0);
+  assert.equal(res.events.some(e => e.type === 'invalidMove'), false);
+  assert.equal(res.events.length, 0);
+  assert.equal(res.next.units.A1.qi, 1);
+  assert.equal(res.next.units.B1.qi, 1);
+  assert.equal(res.actions.A1.move, 'smallShield');
+  assert.equal(res.actions.B1.move, 'smallShield');
+});
+
+test('team: 小盾被禁时提交小盾仍按攒气结算，但会返回 invalidMove 标记', () => {
+  const game = g({ A: ['A1'], B: ['B1'] }, { A1: { qi: 0, ban: 3 }, B1: { qi: 0 } });
+  const res = applyTeamRound(game, { A1: { target: 'B1', move: 'smallShield' }, B1: { target: 'A1', move: 'smallShield' } });
+  assert.equal(res.actions.A1.move, 'charge');
+  assert.equal(res.actions.B1.move, 'smallShield');
+  assert.equal(res.invalid.A1, 'smallShield');
+  assert.equal(res.events.filter(e => e.type === 'invalidMove' && e.by === 'A1' && e.tried === 'smallShield').length, 1);
+  assert.equal(res.next.units.A1.qi, 1);
+  assert.equal(res.next.units.B1.qi, 0);
+});
+
+test('team: 不同招对撞胜者只结算对撞，不再追加普通命中事件与重复死亡', () => {
+  const game = g({ A: ['A1'], B: ['B1'] }, { A1: { qi: 3 }, B1: { qi: 1 } });
+  const res = applyTeamRound(game, { A1: { target: 'B1', move: 'gun' }, B1: { target: 'A1', move: 'smallWave' } });
+  assert.equal(res.next.units.B1.alive, false);
+  assert.equal(res.next.units.A1.alive, true);
+  assert.equal(res.events.filter(e => e.type === 'powerClash').length, 1);
+  assert.equal(res.events.filter(e => e.type === 'hit').length, 0);
+  assert.equal(res.events.filter(e => e.type === 'death' && e.unit === 'B1').length, 1);
+});

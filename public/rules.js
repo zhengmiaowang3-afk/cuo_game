@@ -182,9 +182,15 @@ export function applyTeamRound(game, actions) {
 
   // 1. 标准化动作
   const act = {};
+  const invalid = {};
   for (const id of allIds) {
     const raw = (actions && actions[id]) || {};
-    const move = (MOVES[raw.move] && canUseTeam(game, id, raw.move)) ? raw.move : 'charge';
+    let move = 'charge';
+    if (MOVES[raw.move] && canUseTeam(game, id, raw.move)) move = raw.move;
+    else if (raw.move) {
+      invalid[id] = raw.move;
+      events.push({ type: 'invalidMove', by: id, tried: raw.move, fallback: 'charge' });
+    }
     const en = enemiesOf(id);
     let target = raw.target;
     if (!en.includes(target)) target = en[0] || null;
@@ -219,6 +225,7 @@ export function applyTeamRound(game, actions) {
         const xWins = MOVES[act[x].move].cost > MOVES[act[y].move].cost;
         const winner = xWins ? x : y, loser = xWins ? y : x;
         cancelled.add(loser + '->' + winner);
+        cancelled.add(winner + '->' + loser);
         clashLosers.add(loser);
         events.push({ type: 'powerClash', by: winner, target: loser, win: act[winner].move, lose: act[loser].move });
         markDeath(loser, 'attack', winner);
@@ -298,5 +305,5 @@ export function applyTeamRound(game, actions) {
   } else {
     s.round++;
   }
-  return { next: s, events, over: s.over, winner: s.winner };
+  return { next: s, events, over: s.over, winner: s.winner, actions: act, invalid };
 }
