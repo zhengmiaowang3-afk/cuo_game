@@ -402,7 +402,17 @@ function renderUpdateList() {
       sec.items.map(t => '<p class="up-item">' + escapeHTML(t) + '</p>').join('') + '</div>'
     ).join('');
   }
-  html += rest.map(([ver, text]) => '<div class="up-ver">' + escapeHTML(ver) + '</div><p>' + escapeHTML(text) + '</p>').join('');
+  html += rest.map(item => {
+    if (Array.isArray(item)) {
+      return '<div class="up-section"><div class="up-ver">' + escapeHTML(item[0]) + '</div><p class="up-item">' + escapeHTML(item[1]) + '</p></div>';
+    }
+    if (item && item.sections) {
+      return '<div class="up-section"><div class="up-ver">' + escapeHTML(item.version || '') + '</div>' +
+        item.sections.map(sec => '<div class="up-kind kind-' + sec.kind + '">' + escapeHTML(UPDATE_KINDS[sec.kind] || sec.kind) + '</div>' +
+          (sec.items || []).map(t => '<p class="up-item">' + escapeHTML(t) + '</p>').join('')).join('') + '</div>';
+    }
+    return '';
+  }).join('');
   host.innerHTML = html;
   const title = $('update-title');
   if (title) title.textContent = '更新公告 · v' + APP_VERSION;
