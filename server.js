@@ -15,7 +15,7 @@ const ROUND_MS = Number(process.env.ROUND_MS) || 10000;
 const TARGET_MS = Number(process.env.TARGET_MS) || 10000;
 const SKILL_MS = Number(process.env.SKILL_MS) || 5000;
 const FX_MS = process.env.FX_MS !== undefined ? Math.max(0, Number(process.env.FX_MS) || 0) : 3000;
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const RATING_LABELS = ['拉完了', 'NPC', '人上人', '顶级', '夯'];
 function nowMs() {
   const v = Number(process.env.CUOSHOU_NOW_MS);
@@ -25,6 +25,57 @@ const LIMITED_TITLES = [
   { name: '喜气洋洋', desc: '2027年羊年限时称号', start: Date.parse('2027-01-01T00:00:00+08:00'), end: Date.parse('2027-01-31T00:00:00+08:00') },
 ];
 function limitedTitleClaimable(t, at = nowMs()) { return at >= t.start && at < t.end; }
+// ===== 活动：限时称号领取 + 节日赛事排名 =====
+const NEWYEAR_EVENT = {
+  id: 'newyear2027', kind: 'event', name: '元旦搓手晚会', desc: '2027年1月1日 00:00–08:00 的 AI 搓手与联机搓手排名',
+  start: Date.parse('2027-01-01T00:00:00+08:00'), end: Date.parse('2027-01-01T08:00:00+08:00'),
+};
+const EVENTS = [
+  { id: 'title-xixiyangyang', kind: 'title', name: '喜气洋洋 · 限时称号', desc: '2027年羊年限时称号', title: '喜气洋洋', start: Date.parse('2027-01-01T00:00:00+08:00'), end: Date.parse('2027-01-31T00:00:00+08:00') },
+  NEWYEAR_EVENT,
+];
+function eventState(ev, at = nowMs()) {
+  if (at < ev.start) return 'upcoming';
+  if (at < ev.end) return 'active';
+  return ev.kind === 'event' ? 'ended' : 'expired';
+}
+function publicEvent(ev, me, at = nowMs()) {
+  const state = eventState(ev, at);
+  const out = { id: ev.id, kind: ev.kind, name: ev.name, desc: ev.desc, state, start: ev.start, end: ev.end };
+  if (ev.kind === 'title') {
+    out.title = ev.title;
+    out.owned = !!(me && (me.limitedTitles || []).includes(ev.title));
+    out.claimable = state === 'active' && !out.owned;
+  }
+  return out;
+}
+function eventStats(a) {
+  if (!a.eventStats || typeof a.eventStats !== 'object') a.eventStats = {};
+  const st = a.eventStats[NEWYEAR_EVENT.id];
+  return { aiPlayed: (st && st.aiPlayed) || 0, aiWins: (st && st.aiWins) || 0, onlinePlayed: (st && st.onlinePlayed) || 0, onlineWins: (st && st.onlineWins) || 0 };
+}
+function bumpEventStats(a, key, won) {
+  if (!a) return;
+  const at = nowMs();
+  if (!(at >= NEWYEAR_EVENT.start && at < NEWYEAR_EVENT.end)) return;
+  if (!a.eventStats || typeof a.eventStats !== 'object') a.eventStats = {};
+  const st = a.eventStats[NEWYEAR_EVENT.id] || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
+  if (key === 'ai') { st.aiPlayed++; if (won) st.aiWins++; } else { st.onlinePlayed++; if (won) st.onlineWins++; }
+  a.eventStats[NEWYEAR_EVENT.id] = st;
+}
+function eventLeaderboard(kind, viewer) {
+  const key = kind === 'online' ? 'onlineWins' : 'aiWins';
+  const list = accounts.slice().sort((a, b) => {
+    const sa = eventStats(a), sb = eventStats(b);
+    return (sb[key] - sa[key]) || (sb.onlineWins + sb.aiWins - sa.onlineWins - sa.aiWins)
+      || (sb.onlinePlayed + sb.aiPlayed - sa.onlinePlayed - sa.aiPlayed)
+      || String(a.nickname || '').localeCompare(String(b.nickname || ''), 'zh');
+  });
+  return list.map((a, i) => ({
+    rank: i + 1, uid: a.uid, nickname: a.nickname, realName: a.realName || '', className: a.className || '', avatar: a.avatar || '', title: currentTitle(a),
+    online: isOnlineUid(a.uid), stats: eventStats(a), relation: relationTo(a, viewer),
+  }));
+}
 
 const RECONNECT_MS = Number(process.env.RECONNECT_MS) || 120000;
 const ROOM_IDLE_MS = Number(process.env.ROOM_IDLE_MS) || 30 * 60 * 1000;
@@ -55,6 +106,7 @@ const SCHEMA_SQL = [
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friend_reqs JSONB NOT NULL DEFAULT '[]'",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS limited_titles JSONB NOT NULL DEFAULT '[]'",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS update_ratings JSONB NOT NULL DEFAULT '{}'",
+  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS event_stats JSONB NOT NULL DEFAULT '{}'",
   'DROP INDEX IF EXISTS cuoshou_accounts_name_idx',
   "CREATE UNIQUE INDEX IF NOT EXISTS cuoshou_accounts_name_idx ON cuoshou_accounts (class_name, real_name) WHERE class_name <> '' AND real_name <> ''",
 ];
@@ -70,6 +122,7 @@ function rowToAccount(r) {
     friendReqs: Array.isArray(r.friend_reqs) ? r.friend_reqs : [],
     limitedTitles: Array.isArray(r.limited_titles) ? r.limited_titles : [],
     updateRatings: (r.update_ratings && typeof r.update_ratings === 'object') ? r.update_ratings : {},
+    eventStats: (r.event_stats && typeof r.event_stats === 'object') ? r.event_stats : {},
     stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0 },
     tokens: Array.isArray(r.tokens) ? r.tokens : [],
   };
@@ -101,7 +154,7 @@ async function initStorage() {
   if (!pool) {
     try { accounts = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); if (!Array.isArray(accounts)) accounts = []; } catch { accounts = []; }
   }
-  for (const a of accounts) { if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = []; if (!Array.isArray(a.limitedTitles)) a.limitedTitles = []; if (!a.updateRatings || typeof a.updateRatings !== 'object') a.updateRatings = {}; }
+  for (const a of accounts) { if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = []; if (!Array.isArray(a.limitedTitles)) a.limitedTitles = []; if (!a.updateRatings || typeof a.updateRatings !== 'object') a.updateRatings = {}; if (!a.eventStats || typeof a.eventStats !== 'object') a.eventStats = {}; }
 }
 await initStorage();
 async function persistAccounts() {
@@ -113,14 +166,14 @@ async function persistAccounts() {
   }
   for (const a of accounts) {
     await pool.query(
-      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs, limited_titles, update_ratings) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ' +
+      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs, limited_titles, update_ratings, event_stats) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) ' +
       'ON CONFLICT (uid) DO UPDATE SET account=$2, account_lc=$3, salt=$4, pwd=$5, nickname=$6, class_name=$7, real_name=$8, ' +
-      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18, limited_titles=$19, update_ratings=$20',
+      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18, limited_titles=$19, update_ratings=$20, event_stats=$21',
       [a.uid, a.account, a.account.toLowerCase(), a.salt, a.pwd, a.nickname, a.className, a.realName,
        a.avatarMime || '', a.avatarData || null,
        a.stats.aiPlayed, a.stats.aiWins, a.stats.onlinePlayed, a.stats.onlineWins,
-       JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || []), JSON.stringify(a.limitedTitles || []), JSON.stringify(a.updateRatings || {})],
+       JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || []), JSON.stringify(a.limitedTitles || []), JSON.stringify(a.updateRatings || {}), JSON.stringify(a.eventStats || {})],
     );
   }
 }
@@ -183,6 +236,7 @@ function publicAccount(a) {
     autoTitle: titleOf(a), customTitle: a.title || '',
     unlockedTitles: unlockedTitles(a),
     limitedTitles: LIMITED_TITLES.map(t => ({ name: t.name, desc: t.desc, owned: (a.limitedTitles || []).includes(t.name), claimable: limitedTitleClaimable(t) })),
+    events: EVENTS.map(ev => publicEvent(ev, a)),
     stats: { aiPlayed: a.stats.aiPlayed, aiWins: a.stats.aiWins, onlinePlayed: a.stats.onlinePlayed, onlineWins: a.stats.onlineWins },
     friends: Array.isArray(a.friends) ? a.friends : [],
     friendReqs: Array.isArray(a.friendReqs) ? a.friendReqs : [],
@@ -333,7 +387,7 @@ async function handleApi(req, res, url) {
       const a = {
         uid, account: v.account, salt, pwd: hashPwd(v.password, salt),
         nickname: v.nickname, className: v.className, realName: v.realName,
-        avatar: '', avatarMime: '', avatarData: null, title: '', friends: [], friendReqs: [], limitedTitles: [], updateRatings: {},
+        avatar: '', avatarMime: '', avatarData: null, title: '', friends: [], friendReqs: [], limitedTitles: [], updateRatings: {}, eventStats: {},
         stats: { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 }, tokens: [],
       };
       if (msg.avatar) applyAvatar(a, msg.avatarMime, msg.avatar);
@@ -429,6 +483,18 @@ async function handleApi(req, res, url) {
       const stats = updateRatingStats(version);
       stats.mine = score;
       httpJson(res, 200, { ok: true, ...stats });
+      return true;
+    }
+    if (p === '/api/events' && req.method === 'GET') {
+      const at = nowMs();
+      httpJson(res, 200, { ok: true, now: at, events: EVENTS.map(ev => publicEvent(ev, me, at)) });
+      return true;
+    }
+    if (p === '/api/events/newyear/leaderboard' && req.method === 'GET') {
+      const kind = url.searchParams.get('kind') === 'online' ? 'online' : 'ai';
+      const at = nowMs();
+      const state = eventState(NEWYEAR_EVENT, at);
+      httpJson(res, 200, { ok: true, kind, state, start: NEWYEAR_EVENT.start, end: NEWYEAR_EVENT.end, now: at, entries: eventLeaderboard(kind, me) });
       return true;
     }
     if (p === '/api/leaderboard' && req.method === 'GET') {
@@ -529,6 +595,7 @@ async function handleApi(req, res, url) {
       const msg = JSON.parse(await readBody(req, 4096));
       me.stats.aiPlayed++;
       if (msg.won) me.stats.aiWins++;
+      bumpEventStats(me, 'ai', !!msg.won);
       await saveAccounts();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
       return true;
@@ -879,6 +946,7 @@ function bumpStats(room, winner) {
     if (!a) continue;
     a.stats.onlinePlayed++;
     if (winner === key) a.stats.onlineWins++;
+    bumpEventStats(a, 'online', winner === key);
   }
   saveAccounts();
 }
@@ -1434,6 +1502,7 @@ function bumpTeamStats(room, winner) {
     if (!a) continue;
     a.stats.onlinePlayed++;
     if (winner === teamSideOf(key)) a.stats.onlineWins++;
+    bumpEventStats(a, 'online', winner === teamSideOf(key));
   }
   saveAccounts();
 }

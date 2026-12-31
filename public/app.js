@@ -3,7 +3,7 @@ import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const UPDATE_KINDS = { major: '主要更新', feature: '功能更新', extension: '扩展更新', fix: '修复更新' };
 const RATING_OPTIONS = [
   { score: 5, label: '夯', cls: 'r5' },
@@ -13,6 +13,15 @@ const RATING_OPTIONS = [
   { score: 1, label: '拉完了', cls: 'r1' },
 ];
 const UPDATES = [
+  {
+    version: 'v1.7.0',
+    sections: [
+      { kind: 'major', items: ['新增「活动」入口（通知铃铛左侧）：限时称号改为在活动页领取，以后的新活动也都放在这里。', '新增「元旦搓手晚会」活动：2027 年 1 月 1 日 00:00–08:00 的 AI 搓手与联机搓手排名；活动结束后入口保留、战绩可查但不再更新。'] },
+      { kind: 'feature', items: ['活动过期后入口自动隐藏；已结束的活动仍保留战绩供查看。', '活动页内可切换 AI 搓手榜与联机搓手榜，按活动期间获胜次数排名。'] },
+      { kind: 'extension', items: ['限时称号「喜气洋洋」领取移到活动页；账户页未领取时显示「到活动里领取」。'] },
+      { kind: 'fix', items: ['搓团回合特效改为只播放一次：闪烁与震动各一次，不再反复连闪。'] },
+    ],
+  },
   {
     version: 'v1.6.0',
     sections: [
@@ -138,6 +147,121 @@ function renderNoticePage() {
     };
   });
 }
+// ===== 活动：限时称号领取与节日赛事排名 =====
+const events = { list: null, loading: false, error: '', detail: null, detailKind: 'ai', detailLoading: false, detailError: '' };
+async function loadEvents() {
+  events.loading = true;
+  try {
+    const res = await api('/api/events');
+    if (res.ok && Array.isArray(res.events)) { events.list = res.events; events.error = ''; }
+    else events.error = res.error || '活动加载失败。';
+  } catch (e) { events.error = '无法连接服务器。'; }
+  events.loading = false;
+  renderEventBadge();
+  if (pageStack.includes('event-page')) renderEventPage();
+}
+function renderEventBadge() {
+  const dot = $('nav-event-dot');
+  if (!dot) return;
+  const active = (events.list || []).some(e => e.state === 'active');
+  dot.hidden = !active;
+  dot.textContent = '';
+  const btn = $('nav-events');
+  if (btn) btn.setAttribute('aria-label', active ? '活动，有进行中的活动' : '活动');
+}
+const EVENT_STATE_TEXT = { upcoming: '未开始', active: '进行中', ended: '已结束', expired: '已结束' };
+function eventTimeText(t) {
+  const d = new Date(t);
+  const pad = n => String(n).padStart(2, '0');
+  return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function visibleEvents() { return (events.list || []).filter(e => e.state !== 'expired'); }
+function openEventPage() { renderEventPage(); openSheet('event-page'); loadEvents(); }
+function renderEventPage() {
+  const box = $('event-body');
+  if (!box) return;
+  if (!events.list) {
+    box.innerHTML = '<div class="hint">' + (events.loading ? '活动加载中…' : (events.error || '暂无活动。')) + '</div>' + (events.loading ? '' : '<button type="button" class="btn wide" id="event-retry">重试</button>');
+    if ($('event-retry')) $('event-retry').onclick = () => loadEvents();
+    return;
+  }
+  const list = visibleEvents();
+  if (!list.length) { box.innerHTML = '<div class="hint">暂时没有活动。</div>'; return; }
+  box.innerHTML = list.map(ev => {
+    const stateText = EVENT_STATE_TEXT[ev.state] || '';
+    const time = eventTimeText(ev.start) + ' – ' + eventTimeText(ev.end);
+    if (ev.kind === 'title') {
+      const action = ev.owned ? '<span class="tag">已拥有</span>' : (ev.claimable ? '<button type="button" class="btn primary event-claim" data-claim="' + escapeHTML(ev.title) + '">领取称号</button>' : '<span class="tag">' + stateText + '</span>');
+      return '<div class="event-card" data-event="' + escapeHTML(ev.id) + '"><div class="event-head"><b>' + escapeHTML(ev.name) + '</b><span class="event-state state-' + ev.state + '">' + stateText + '</span></div>' +
+        '<p class="event-desc">' + escapeHTML(ev.desc) + '</p><p class="event-time">' + time + '</p>' +
+        '<div class="event-actions">' + action + '</div></div>';
+    }
+    return '<button type="button" class="event-card event-link" data-open-event="' + escapeHTML(ev.id) + '"><div class="event-head"><b>' + escapeHTML(ev.name) + '</b><span class="event-state state-' + ev.state + '">' + stateText + '</span></div>' +
+      '<p class="event-desc">' + escapeHTML(ev.desc) + '</p><p class="event-time">' + time + '</p>' +
+      '<div class="event-actions"><span class="tag">查看搓手排名</span></div></button>';
+  }).join('');
+  box.querySelectorAll('.event-claim').forEach(b => {
+    b.onclick = async () => {
+      if (!user.account) { showToast('请先注册或登录后再领取。', true); return; }
+      b.disabled = true;
+      const res = await api('/api/title/claim', { name: b.dataset.claim });
+      if (!res.ok) { b.disabled = false; showToast(res.error || '领取失败。', true); return; }
+      setSession(user.token, res.account);
+      showToast('已领取限时称号：' + b.dataset.claim);
+      loadEvents();
+    };
+  });
+  box.querySelectorAll('[data-open-event]').forEach(el => { el.onclick = () => openEventDetail(el.dataset.openEvent); });
+}
+async function loadEventLeaderboard(kind) {
+  events.detailLoading = true; events.detailError = '';
+  try {
+    const res = await api('/api/events/newyear/leaderboard?kind=' + encodeURIComponent(kind));
+    if (res.ok) events.detail = res; else events.detailError = res.error || '排名加载失败。';
+  } catch (e) { events.detailError = '无法连接服务器。'; }
+  events.detailLoading = false;
+  if (pageStack.includes('event-detail-page')) renderEventDetail();
+}
+function openEventDetail(id) {
+  if (id !== 'newyear2027') return;
+  events.detail = null; events.detailKind = 'ai'; events.detailError = '';
+  $('event-detail-title').textContent = '元旦搓手晚会';
+  renderEventDetail();
+  openSheet('event-detail-page');
+  loadEventLeaderboard('ai');
+}
+function renderEventDetail() {
+  const box = $('event-rank-body');
+  const hint = $('event-detail-hint');
+  if (!box) return;
+  const tabAi = $('event-tab-ai'), tabOn = $('event-tab-online');
+  if (tabAi) tabAi.setAttribute('aria-selected', String(events.detailKind === 'ai'));
+  if (tabOn) tabOn.setAttribute('aria-selected', String(events.detailKind === 'online'));
+  const d = events.detail;
+  const stateText = d ? (d.state === 'upcoming' ? '活动未开始（' + eventTimeText(d.start) + ' 开始）' : (d.state === 'active' ? '进行中：' + eventTimeText(d.start) + ' – ' + eventTimeText(d.end) : '已结束，战绩保留且不再更新')) : '';
+  if (hint) hint.textContent = stateText + (d && d.state !== 'ended' ? '　' + (events.detailKind === 'ai' ? 'AI 搓手榜' : '联机搓手榜') + '按活动期间获胜次数排名' : '');
+  if (!d) {
+    box.innerHTML = '<div class="hint">' + (events.detailLoading ? '排名加载中…' : (events.detailError || '暂无排名。')) + '</div>';
+    return;
+  }
+  const rows = Array.isArray(d.entries) ? d.entries : [];
+  const kind = events.detailKind;
+  const html = rows.map(p => {
+    const played = kind === 'ai' ? p.stats.aiPlayed : p.stats.onlinePlayed;
+    const wins = kind === 'ai' ? p.stats.aiWins : p.stats.onlineWins;
+    if (!played && !wins) return '';
+    const rate = played > 0 ? Math.round(wins / played * 1000) / 10 : 0;
+    const name = escapeHTML(p.nickname || '') + (p.realName ? ' <span class="online-real">' + escapeHTML(p.realName) + '</span>' : '');
+    const meta = [p.className ? escapeHTML(p.className) : '', escapeHTML(p.uid || '')].filter(Boolean).join(' · ');
+    return '<li class="friend-row rank-row" data-uid="' + escapeHTML(p.uid) + '">' +
+      '<span class="rank-num">' + p.rank + '</span>' +
+      '<img class="profile-link" data-profile-uid="' + escapeHTML(p.uid) + '" src="' + avatarSrc(p.avatar) + '" alt="">' +
+      '<div class="friend-meta"><b>' + name + '</b><span class="online-meta">' + meta + '</span>' +
+      '<span class="online-meta rank-rate">' + wins + ' 胜 · ' + played + ' 场 · 胜率 ' + rate + '%</span></div></li>';
+  }).join('');
+  box.innerHTML = '<ul class="friend-list" id="event-rank-list">' + (html || '<li class="friend-empty">活动期间还没有人上榜。</li>') + '</ul>';
+  box.querySelectorAll('[data-profile-uid]').forEach(img => { img.onclick = () => openProfile(img.dataset.profileUid); });
+}
 // 排行榜缓存（AI 榜 / 联机榜），打开页面时拉取最新数据
 const rank = { kind: 'ai', lists: { ai: null, online: null }, loading: false, error: '' };
 
@@ -174,6 +298,7 @@ function setSession(token, account) {
   if (changed) {
     if (pageStack.includes('friends-page')) renderFriendsPage();
     syncSocial();
+    loadEvents();
   }
 }
 // 账号变化或连接建立后，向服务器登记在线身份并拉取好友/申请
@@ -448,8 +573,7 @@ function renderAccountPage() {
     const cur = t.name === curTitle;
     if (t.limited && !can) {
       const claimable = !!(lim && lim.claimable);
-      return '<div class="title-row locked limited" data-limited="' + t.name + '"><div><b class="title-name">' + t.name + '</b><span>' + t.desc + '</span></div>' +
-        (claimable ? '<button type="button" class="btn title-claim" data-claim="' + t.name + '">领取</button>' : '<em>' + t.desc + '</em>') + '</div>';
+      return '<div class="title-row locked limited" data-limited="' + t.name + '"><div><b class="title-name">' + t.name + '</b><span>' + t.desc + '</span></div><em>到「活动」里领取</em></div>';
     }
     return '<div class="title-row' + (cur ? ' current' : '') + (can ? ' unlocked' : ' locked') + '"><div><b class="title-name' + (can ? ' title-tag' : '') + '">' + t.name + '</b><span>' + t.desc + '</span></div>' +
       (can ? '<button type="button" class="btn title-use' + (cur ? ' on' : '') + '" data-title="' + t.name + '"' + (cur ? ' disabled' : '') + '>' + (cur ? '当前使用' : '使用') + '</button>' : '<em>' + t.req.join(' · ') + '</em>') + '</div>';
@@ -505,7 +629,7 @@ function renderAccountPage() {
   };
   $('acc-body').querySelectorAll('.title-use').forEach(b => { b.onclick = () => setTitle(b.dataset.title); });
   $('acc-body').querySelectorAll('.title-row.limited').forEach(row => {
-    row.onclick = () => showToast('2027年羊年限时称号');
+    row.onclick = () => { closeSheet('account-page'); openEventPage(); };
   });
   $('acc-body').querySelectorAll('.title-claim').forEach(b => {
     b.onclick = async e => {
@@ -985,8 +1109,13 @@ function handleSocialMessage(msg) {
 }
 $('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
 if ($('nav-notice')) $('nav-notice').onclick = openNoticePage;
+if ($('nav-events')) $('nav-events').onclick = openEventPage;
+if ($('event-tab-ai')) $('event-tab-ai').onclick = () => { events.detailKind = 'ai'; renderEventDetail(); loadEventLeaderboard('ai'); };
+if ($('event-tab-online')) $('event-tab-online').onclick = () => { events.detailKind = 'online'; renderEventDetail(); loadEventLeaderboard('online'); };
 if ($('notice-readall')) $('notice-readall').onclick = () => { for (const n of notices.list) n.read = true; saveNotices(); renderNoticePage(); };
 loadNotices();
+loadEvents();
+setInterval(() => { if (!events.loading) loadEvents(); }, 60000);
 if ($('online-count')) $('online-count').onclick = openOnlinePage;
 if ($('rank-open')) $('rank-open').onclick = () => openRankPage('ai');
 if ($('rank-tab-ai')) $('rank-tab-ai').onclick = () => { rank.kind = 'ai'; rank.error = ''; renderRankPage(); loadLeaderboard('ai'); };
