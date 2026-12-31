@@ -7,6 +7,9 @@ export const MOVES = {
 export const ORDER = ['charge', 'steal', 'chop', 'smallWave', 'bigWave', 'gun', 'smallShield', 'fence'];
 export const CAP = 6;
 export const ATTACKS = ['smallWave', 'bigWave', 'gun'];
+// 搓团中不需要选目标的招式：攒气、剁（群剁所有偷气敌人）、小盾、栅栏
+export const TARGETLESS_MOVES = ['charge', 'chop', 'smallShield', 'fence'];
+export function teamMoveNeedsTarget(key) { return !TARGETLESS_MOVES.includes(key); }
 
 export function newGame() {
   return { round: 1, p: { qi: 0, ban: 0 }, a: { qi: 0, ban: 0 }, over: false, winner: null };
@@ -193,7 +196,8 @@ export function applyTeamRound(game, actions) {
     }
     const en = enemiesOf(id);
     let target = raw.target;
-    if (!en.includes(target)) target = en[0] || null;
+    if (TARGETLESS_MOVES.includes(move)) target = null;
+    else if (!en.includes(target)) target = en[0] || null;
     act[id] = { target, move };
   }
 
@@ -233,7 +237,10 @@ export function applyTeamRound(game, actions) {
     }
   }
 
-  // 4. 攻击命中/格挡/破盾
+  // 4. 攻击命中/格挡/破盾，并处理偷袭：
+  //    先找每个目标最早的破盾者（大波打小盾）；该目标本回合再被另一名敌人攻击（小波/大波被小盾挡、或第二发大波）则直接死亡。
+  const pending = [];
+  const firstBreaker = new Map(); // 目标 -> 第一个破盾者
   for (const id of allIds) {
     const a = act[id];
     if (!ATTACKS.includes(a.move) || !a.target) continue;
@@ -242,26 +249,41 @@ export function applyTeamRound(game, actions) {
     const t = a.target;
     const def = act[t].move;
     const r = teamOutcome(a.move, def);
-    if (r === 'blocked') {
-      events.push({ type: 'blocked', by: id, move: a.move, target: t, def });
+    pending.push({ id, t, def, move: a.move, r });
+    if (r === 'break' && !firstBreaker.has(t)) firstBreaker.set(t, id);
+  }
+  for (const p of pending) {
+    const { id, t, def, move, r } = p;
+    const breaker = firstBreaker.get(t);
+    const ambushed = r === 'break' || (r === 'blocked' && def === 'smallShield');
+    if (r === 'blocked' && !(ambushed && breaker && breaker !== id)) {
+      events.push({ type: 'blocked', by: id, move, target: t, def });
     } else if (r === 'break') {
       s.units[t].ban = s.round + 3;
       events.push({ type: 'shieldBreak', by: id, target: t });
+      if (breaker && breaker !== id) {
+        events.push({ type: 'ambush', by: id, breaker, target: t, move });
+        markDeath(t, 'ambush', id);
+      }
+    } else if (ambushed && breaker && breaker !== id) {
+      events.push({ type: 'ambush', by: id, breaker, target: t, move });
+      markDeath(t, 'ambush', id);
     } else if (r === 'hit') {
-      events.push({ type: 'hit', by: id, move: a.move, target: t });
+      events.push({ type: 'hit', by: id, move, target: t });
       markDeath(t, 'attack', id);
     }
   }
 
-  // 5. 剁：目标出偷则目标死亡（防具不挡剁）
+  // 5. 剁：对群，剁死所有本回合出「偷」的敌人（防具不挡剁，无需选目标）
   const chopVictims = new Set();
   for (const id of allIds) {
-    if (act[id].move !== 'chop' || !act[id].target) continue;
-    const t = act[id].target;
-    if (act[t].move === 'steal') {
-      chopVictims.add(t);
-      events.push({ type: 'chopKill', by: id, target: t });
-      markDeath(t, 'chop', id);
+    if (act[id].move !== 'chop') continue;
+    for (const t of enemiesOf(id)) {
+      if (act[t].move === 'steal') {
+        chopVictims.add(t);
+        events.push({ type: 'chopKill', by: id, target: t });
+        markDeath(t, 'chop', id);
+      }
     }
   }
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MOVES, canUse, newGame, resolveRound, TEAM_MAX, newTeamGame, canUseTeam, teamTargets, applyTeamRound } from './public/rules.js';
+import { MOVES, canUse, newGame, resolveRound, TEAM_MAX, newTeamGame, canUseTeam, teamTargets, applyTeamRound, teamMoveNeedsTarget } from './public/rules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -14,6 +14,18 @@ const PORT = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(
 const ROUND_MS = Number(process.env.ROUND_MS) || 10000;
 const TARGET_MS = Number(process.env.TARGET_MS) || 10000;
 const SKILL_MS = Number(process.env.SKILL_MS) || 5000;
+const FX_MS = process.env.FX_MS !== undefined ? Math.max(0, Number(process.env.FX_MS) || 0) : 3000;
+const APP_VERSION = '1.6.0';
+const RATING_LABELS = ['拉完了', 'NPC', '人上人', '顶级', '夯'];
+function nowMs() {
+  const v = Number(process.env.CUOSHOU_NOW_MS);
+  return Number.isFinite(v) && v > 0 ? v : Date.now();
+}
+const LIMITED_TITLES = [
+  { name: '喜气洋洋', desc: '2027年羊年限时称号', start: Date.parse('2027-01-01T00:00:00+08:00'), end: Date.parse('2027-01-31T00:00:00+08:00') },
+];
+function limitedTitleClaimable(t, at = nowMs()) { return at >= t.start && at < t.end; }
+
 const RECONNECT_MS = Number(process.env.RECONNECT_MS) || 120000;
 const ROOM_IDLE_MS = Number(process.env.ROOM_IDLE_MS) || 30 * 60 * 1000;
 const MAX_HISTORY = 300;
@@ -41,6 +53,8 @@ const SCHEMA_SQL = [
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friends JSONB NOT NULL DEFAULT '[]'",
   "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS friend_reqs JSONB NOT NULL DEFAULT '[]'",
+  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS limited_titles JSONB NOT NULL DEFAULT '[]'",
+  "ALTER TABLE cuoshou_accounts ADD COLUMN IF NOT EXISTS update_ratings JSONB NOT NULL DEFAULT '{}'",
   'DROP INDEX IF EXISTS cuoshou_accounts_name_idx',
   "CREATE UNIQUE INDEX IF NOT EXISTS cuoshou_accounts_name_idx ON cuoshou_accounts (class_name, real_name) WHERE class_name <> '' AND real_name <> ''",
 ];
@@ -54,6 +68,8 @@ function rowToAccount(r) {
     title: r.title || '',
     friends: Array.isArray(r.friends) ? r.friends : [],
     friendReqs: Array.isArray(r.friend_reqs) ? r.friend_reqs : [],
+    limitedTitles: Array.isArray(r.limited_titles) ? r.limited_titles : [],
+    updateRatings: (r.update_ratings && typeof r.update_ratings === 'object') ? r.update_ratings : {},
     stats: { aiPlayed: r.ai_played || 0, aiWins: r.ai_wins || 0, onlinePlayed: r.online_played || 0, onlineWins: r.online_wins || 0 },
     tokens: Array.isArray(r.tokens) ? r.tokens : [],
   };
@@ -85,7 +101,7 @@ async function initStorage() {
   if (!pool) {
     try { accounts = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); if (!Array.isArray(accounts)) accounts = []; } catch { accounts = []; }
   }
-  for (const a of accounts) { if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = []; }
+  for (const a of accounts) { if (!Array.isArray(a.friends)) a.friends = []; if (!Array.isArray(a.friendReqs)) a.friendReqs = []; if (!Array.isArray(a.limitedTitles)) a.limitedTitles = []; if (!a.updateRatings || typeof a.updateRatings !== 'object') a.updateRatings = {}; }
 }
 await initStorage();
 async function persistAccounts() {
@@ -97,14 +113,14 @@ async function persistAccounts() {
   }
   for (const a of accounts) {
     await pool.query(
-      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ' +
+      'INSERT INTO cuoshou_accounts (uid, account, account_lc, salt, pwd, nickname, class_name, real_name, avatar_mime, avatar_data, ai_played, ai_wins, online_played, online_wins, tokens, title, friends, friend_reqs, limited_titles, update_ratings) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ' +
       'ON CONFLICT (uid) DO UPDATE SET account=$2, account_lc=$3, salt=$4, pwd=$5, nickname=$6, class_name=$7, real_name=$8, ' +
-      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18',
+      'avatar_mime=$9, avatar_data=$10, ai_played=$11, ai_wins=$12, online_played=$13, online_wins=$14, tokens=$15, title=$16, friends=$17, friend_reqs=$18, limited_titles=$19, update_ratings=$20',
       [a.uid, a.account, a.account.toLowerCase(), a.salt, a.pwd, a.nickname, a.className, a.realName,
        a.avatarMime || '', a.avatarData || null,
        a.stats.aiPlayed, a.stats.aiWins, a.stats.onlinePlayed, a.stats.onlineWins,
-       JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || [])],
+       JSON.stringify(a.tokens || []), a.title || '', JSON.stringify(a.friends || []), JSON.stringify(a.friendReqs || []), JSON.stringify(a.limitedTitles || []), JSON.stringify(a.updateRatings || {})],
     );
   }
 }
@@ -166,6 +182,7 @@ function publicAccount(a) {
     avatar: a.avatar || '', title: currentTitle(a),
     autoTitle: titleOf(a), customTitle: a.title || '',
     unlockedTitles: unlockedTitles(a),
+    limitedTitles: LIMITED_TITLES.map(t => ({ name: t.name, desc: t.desc, owned: (a.limitedTitles || []).includes(t.name), claimable: limitedTitleClaimable(t) })),
     stats: { aiPlayed: a.stats.aiPlayed, aiWins: a.stats.aiWins, onlinePlayed: a.stats.onlinePlayed, onlineWins: a.stats.onlineWins },
     friends: Array.isArray(a.friends) ? a.friends : [],
     friendReqs: Array.isArray(a.friendReqs) ? a.friendReqs : [],
@@ -227,14 +244,37 @@ const TITLES = [
   { name: '搓祖', check: s => s.aiWins >= 150 && s.onlineWins >= 30 },
   { name: '搓宗', check: s => s.aiWins >= 200 && s.onlineWins >= 50 },
 ];
-function unlockedTitles(a) { return TITLES.filter(x => x.check(a.stats)).map(x => x.name); }
+const LIMITED_TITLE_NAMES = LIMITED_TITLES.map(t => t.name);
+function unlockedTitles(a) {
+  const out = TITLES.filter(x => x.check(a.stats)).map(x => x.name);
+  for (const name of (a.limitedTitles || [])) if (LIMITED_TITLE_NAMES.includes(name) && !out.includes(name)) out.push(name);
+  return out;
+}
 function titleOf(a) { let t = '菜狗'; for (const x of TITLES) if (x.check(a.stats)) t = x.name; return t; }
+function isPresetTitle(name) { return TITLES.some(x => x.name === name) || LIMITED_TITLE_NAMES.includes(name); }
 function currentTitle(a) {
   const custom = a.title || '';
   if (!custom) return titleOf(a);
-  const isPreset = TITLES.some(x => x.name === custom);
-  return isPreset && !unlockedTitles(a).includes(custom) ? titleOf(a) : custom;
+  return isPresetTitle(custom) && !unlockedTitles(a).includes(custom) ? titleOf(a) : custom;
 }
+function updateRatingStats(version) {
+  const list = accounts
+    .map(a => ({ a, r: a.updateRatings && a.updateRatings[version] }))
+    .filter(x => x.r && Number.isInteger(x.r.score) && x.r.score >= 1 && x.r.score <= 5);
+  list.sort((x, y) => (x.r.at || 0) - (y.r.at || 0) || String(x.a.uid).localeCompare(String(y.a.uid)));
+  const counts = [0, 0, 0, 0, 0];
+  for (const x of list) counts[x.r.score - 1]++;
+  const total = list.length;
+  const sum = list.reduce((n, x) => n + x.r.score, 0);
+  const card = x => ({ uid: x.a.uid, nickname: x.a.nickname, avatar: x.a.avatar || '', title: currentTitle(x.a) });
+  return {
+    version, total, counts, labels: RATING_LABELS,
+    average: total ? Math.round((sum / total) * 10) / 10 : 0,
+    topAvatars: list.filter(x => x.r.score === 5).slice(0, 3).map(card),
+    bottomAvatars: list.filter(x => x.r.score === 1).slice(0, 3).map(card),
+  };
+}
+
 function findAccount(account) { return accounts.find(a => a.account.toLowerCase() === String(account || '').trim().toLowerCase()); }
 function findByName(className, realName) {
   if (!className || !realName) return null;
@@ -293,7 +333,7 @@ async function handleApi(req, res, url) {
       const a = {
         uid, account: v.account, salt, pwd: hashPwd(v.password, salt),
         nickname: v.nickname, className: v.className, realName: v.realName,
-        avatar: '', avatarMime: '', avatarData: null, title: '', friends: [], friendReqs: [],
+        avatar: '', avatarMime: '', avatarData: null, title: '', friends: [], friendReqs: [], limitedTitles: [], updateRatings: {},
         stats: { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 }, tokens: [],
       };
       if (msg.avatar) applyAvatar(a, msg.avatarMime, msg.avatar);
@@ -346,11 +386,49 @@ async function handleApi(req, res, url) {
       const msg = JSON.parse(await readBody(req, 1024));
       const unlocked = unlockedTitles(me);
       const want = cleanText(msg.title, 8);
-      if (want && TITLES.some(x => x.name === want) && !unlocked.includes(want)) { httpJson(res, 400, { ok: false, error: '该称号尚未解锁。' }); return true; }
+      if (want && isPresetTitle(want) && !unlocked.includes(want)) { httpJson(res, 400, { ok: false, error: '该称号尚未解锁。' }); return true; }
       me.title = want;
       await saveAccounts();
       broadcastPresence();
       httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/title/claim' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 1024));
+      const want = cleanText(msg.name, 8);
+      const def = LIMITED_TITLES.find(t => t.name === want);
+      if (!def) { httpJson(res, 400, { ok: false, error: '没有这个限时称号。' }); return true; }
+      if (!Array.isArray(me.limitedTitles)) me.limitedTitles = [];
+      if (!me.limitedTitles.includes(def.name)) {
+        if (!limitedTitleClaimable(def)) { httpJson(res, 400, { ok: false, error: def.desc + '当前不可领取。' }); return true; }
+        me.limitedTitles.push(def.name);
+        await saveAccounts();
+        broadcastPresence();
+      }
+      httpJson(res, 200, { ok: true, account: publicAccount(me) });
+      return true;
+    }
+    if (p === '/api/update/rating' && req.method === 'GET') {
+      const version = cleanText(url.searchParams.get('version'), 16) || APP_VERSION;
+      const stats = updateRatingStats(version);
+      stats.mine = me && me.updateRatings && me.updateRatings[version] ? me.updateRatings[version].score : null;
+      httpJson(res, 200, { ok: true, ...stats });
+      return true;
+    }
+    if (p === '/api/update/rating' && req.method === 'POST') {
+      if (!me) { httpJson(res, 401, { ok: false, error: '请先登录。' }); return true; }
+      const msg = JSON.parse(await readBody(req, 1024));
+      const version = cleanText(msg.version, 16) || APP_VERSION;
+      const score = Number(msg.score);
+      if (!Number.isInteger(score) || score < 1 || score > 5) { httpJson(res, 400, { ok: false, error: '评分必须是 1 到 5 的整数。' }); return true; }
+      if (!me.updateRatings || typeof me.updateRatings !== 'object') me.updateRatings = {};
+      const prevRating = me.updateRatings[version];
+      me.updateRatings[version] = { score, at: (prevRating && prevRating.at) || Date.now() };
+      await saveAccounts();
+      const stats = updateRatingStats(version);
+      stats.mine = score;
+      httpJson(res, 200, { ok: true, ...stats });
       return true;
     }
     if (p === '/api/leaderboard' && req.method === 'GET') {
@@ -702,6 +780,22 @@ function remainingMs(room) {
   if (room.deadline != null) return Math.max(0, room.deadline - Date.now());
   return room.remaining != null ? room.remaining : null;
 }
+// 回合结算后的 3 秒特效展示期（展示期间不接受目标选择，展示结束后仍有完整选目标时间）
+function fxMsLeft(room) { return room.fxUntil ? Math.max(0, room.fxUntil - Date.now()) : 0; }
+function clearFxTimer(room) { if (room.fxTimer) { clearTimeout(room.fxTimer); room.fxTimer = null; } }
+function armTeamFx(room) {
+  clearFxTimer(room);
+  room.fxUntil = null;
+  if (!(FX_MS > 0) || room.phase !== 'playing') return;
+  room.fxUntil = Date.now() + FX_MS;
+  const round = room.game?.round;
+  room.fxTimer = setTimeout(() => {
+    room.fxTimer = null;
+    if (room.phase !== 'playing' || !(FX_MS > 0)) return;
+    if (room.game?.round !== round) return;
+    broadcastView(room);
+  }, FX_MS + 5);
+}
 function send(ws, obj) {
   if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(obj)); } catch {} }
 }
@@ -761,6 +855,8 @@ function pushHistory(room, entry) {
 }
 function deleteRoom(room) {
   stopRoundTimer(room);
+  clearFxTimer(room);
+  room.fxUntil = null;
   for (const key of Object.keys(room.seats)) {
     if (room.disconnectTimers[key]) { clearTimeout(room.disconnectTimers[key]); room.disconnectTimers[key] = null; }
     const ws = room.seats[key]?.ws;
@@ -1079,9 +1175,11 @@ function teamView(room, key) {
     units,
     targets: reveal ? { ...room.targets } : null,
     yourTarget: (room.pendingTargets && room.pendingTargets[key]) || null,
-    yourPending: room.stage === 'target' || lobby ? !!(room.pendingTargets && room.pendingTargets[key]) : !!(room.pendingMoves && room.pendingMoves[key]),
+    yourTargetSkipped: !!(room.pendingTargets && Object.prototype.hasOwnProperty.call(room.pendingTargets, key) && room.pendingTargets[key] === null),
+    yourPending: room.stage === 'target' || lobby ? !!(room.pendingTargets && Object.prototype.hasOwnProperty.call(room.pendingTargets, key)) : !!(room.pendingMoves && room.pendingMoves[key]),
     targetCount: Object.keys(room.pendingTargets || {}).length, moveCount: Object.keys(room.pendingMoves || {}).length,
-    msLeft: remainingMs(room), roundMs: room.stage === 'skill' ? SKILL_MS : TARGET_MS, stageMs: room.stage === 'skill' ? SKILL_MS : TARGET_MS,
+    msLeft: Math.max(0, (remainingMs(room) || 0) - fxMsLeft(room)), roundMs: room.stage === 'skill' ? SKILL_MS : TARGET_MS, stageMs: room.stage === 'skill' ? SKILL_MS : TARGET_MS,
+    fxMsLeft: fxMsLeft(room),
     history: room.history,
     again: { you: !!room.again[key], count: Object.keys(room.again).length, total: Object.keys(room.seats).length },
     paused: room.phase === 'playing' && !allConnected(room),
@@ -1256,7 +1354,7 @@ function maybeAdvanceTeam(room) {
   const alive = teamAliveSeats(room);
   if (!alive.length) return;
   if (room.stage === 'target') {
-    if (alive.every(id => room.pendingTargets[id])) beginTeamSkillStage(room);
+    if (alive.every(id => Object.prototype.hasOwnProperty.call(room.pendingTargets, id))) beginTeamSkillStage(room);
   } else if (room.stage === 'skill') {
     if (alive.every(id => room.pendingMoves[id])) settleTeamRound(room);
   }
@@ -1266,13 +1364,15 @@ function beginTeamSkillStage(room) {
   const alive = teamAliveSeats(room);
   const targets = {};
   for (const id of alive) {
-    if (!room.pendingTargets[id]) {
+    if (!Object.prototype.hasOwnProperty.call(room.pendingTargets, id)) {
       const en = teamTargets(room.game, id);
       room.pendingTargets[id] = en[0] || null;
     }
-    targets[id] = room.pendingTargets[id];
+    targets[id] = room.pendingTargets[id] || null;
   }
   room.targets = targets;
+  clearFxTimer(room);
+  room.fxUntil = null;
   room.stage = 'skill';
   room.pendingMoves = {};
   stopRoundTimer(room);
@@ -1305,15 +1405,18 @@ function settleTeamRound(room) {
   if (res.over) { finishTeam(room, entry, { recorded: true }); return; }
   room.stage = 'target';
   room.phase = 'playing';
-  room.remaining = TARGET_MS;
+  armTeamFx(room);
+  room.remaining = TARGET_MS + FX_MS;
   startRoundTimer(room);
   touch(room);
-  broadcast(room, { t: 'roundResult', ...entry, msLeft: remainingMs(room) });
+  broadcast(room, { t: 'roundResult', ...entry, msLeft: Math.max(0, (remainingMs(room) || 0) - fxMsLeft(room)), fxMsLeft: fxMsLeft(room) });
   broadcastView(room);
 }
 
 function finishTeam(room, entry, { recorded = false } = {}) {
   stopRoundTimer(room);
+  clearFxTimer(room);
+  room.fxUntil = FX_MS > 0 ? Date.now() + FX_MS : null;
   room.pendingTargets = {}; room.pendingMoves = {}; room.targets = {}; room.again = {};
   room.phase = 'over';
   room.game = { ...room.game, over: true, winner: entry.winner };
@@ -1321,7 +1424,7 @@ function finishTeam(room, entry, { recorded = false } = {}) {
   if (!recorded) pushHistory(room, last);
   touch(room);
   bumpTeamStats(room, entry.winner);
-  broadcast(room, { t: 'roundResult', ...last, msLeft: null });
+  broadcast(room, { t: 'roundResult', ...last, msLeft: null, fxMsLeft: fxMsLeft(room) });
   broadcastView(room);
 }
 
@@ -1337,6 +1440,8 @@ function bumpTeamStats(room, winner) {
 
 function onTeamTimeout(room) {
   room.timer = null; room.deadline = null; room.remaining = null;
+  clearFxTimer(room);
+  room.fxUntil = null;
   if (room.phase !== 'playing') return;
   if (room.stage === 'target') { beginTeamSkillStage(room); return; }
   // 技能阶段超时：未提交的按 charge 补齐结算
@@ -1352,10 +1457,11 @@ function handleTeamTarget(ws, msg) {
   if (room.seats[seat]?.ws !== ws) { fail('NOT_IN_ROOM', '你不在房间中。'); return; }
   if (room.phase !== 'playing') { fail('NOT_PLAYING', '对局未在进行中。'); return; }
   if (room.stage !== 'target' && room.stage !== 'skill') { fail('WRONG_STAGE', '现在不是选择目标阶段。'); return; }
+  if (room.stage === 'target' && fxMsLeft(room) > 0) { fail('FX_ACTIVE', '回合特效展示中，请稍候。'); return; }
   if (!room.game.units[seat]?.alive) { fail('DEAD', '你的角色已阵亡。'); return; }
   if (msg.round !== room.game.round) { fail('WRONG_ROUND', '回合已变化，请重试。'); return; }
-  const target = msg.target;
-  if (!teamTargets(room.game, seat).includes(target)) { fail('BAD_TARGET', '目标必须是存活的敌人。'); return; }
+  const target = msg.target == null ? null : msg.target;
+  if (target !== null && !teamTargets(room.game, seat).includes(target)) { fail('BAD_TARGET', '目标必须是存活的敌人。'); return; }
   if (room.stage === 'skill') {
     if (room.pendingMoves[seat]) { fail('ALREADY_MOVED', '本回合已出招，不能更换目标。'); return; }
     room.targets[seat] = target;
@@ -1383,6 +1489,12 @@ function handleTeamMove(ws, msg) {
   if (!MOVES[move]) { fail('BAD_MOVE', '无效的招式。'); return; }
   if (room.pendingMoves[seat]) { fail('ALREADY_MOVED', '本回合已出招。'); return; }
   if (!canUseTeam(room.game, seat, move)) { fail('CANNOT_USE', '气不足或防具被禁用。'); return; }
+  if (teamMoveNeedsTarget(move) && !room.targets[seat]) {
+    const en = teamTargets(room.game, seat);
+    if (!en.length) { fail('BAD_TARGET', '没有可选的目标。'); return; }
+    room.targets[seat] = en[0];
+    room.pendingTargets[seat] = en[0];
+  }
   room.pendingMoves[seat] = move;
   touch(room);
   maybeAdvanceTeam(room);

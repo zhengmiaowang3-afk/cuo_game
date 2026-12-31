@@ -3,9 +3,26 @@ import { planTeamRound } from '/team-ai.js';
 
 const $ = id => document.getElementById(id);
 // 版本号规则：第三位超过 9 时进位到 X.X.10、X.X.11……（不缩写成 X.X.1）
-const APP_VERSION = '1.5.6';
+const APP_VERSION = '1.6.0';
+const UPDATE_KINDS = { major: '主要更新', feature: '功能更新', extension: '扩展更新', fix: '修复更新' };
+const RATING_OPTIONS = [
+  { score: 5, label: '夯', cls: 'r5' },
+  { score: 4, label: '顶级', cls: 'r4' },
+  { score: 3, label: '人上人', cls: 'r3' },
+  { score: 2, label: 'NPC', cls: 'r2' },
+  { score: 1, label: '拉完了', cls: 'r1' },
+];
 const UPDATES = [
-  ['v1.5.6', '开屏警示 —— 打开页面时显示 5 秒警示卡片（红色边框与三角感叹号）：不要在学校玩、不要让我背锅、不要向外人宣传；5 秒后自动消失，不能手动关闭。'],
+  {
+    version: 'v1.6.0',
+    sections: [
+      { kind: 'major', items: ['新增「偷袭」玩法：敌方一人用大波击碎我方小盾后，另一名敌方单位再攻击同一目标，直接判定该目标阵亡（大波碎盾本身仍不直接击败）。', '搓团目标选择优化：攒气、剁、小盾、栅栏不用再选目标；剁改为群剁，一次剁死所有正在偷气的敌人；偷和三种攻击仍需指定目标。'] },
+      { kind: 'feature', items: ['新增通知中心：在线人数下方左侧新增小铃铛，可查看更新公告、好友申请、对局邀请等通知，并支持未读红点与全部已读。', '更新公告支持打分：弹窗分为上下两块，上块为更新内容，下块为横向 5 档评分（夯 / 顶级 / 人上人 / NPC / 拉完了），并显示最高与最低档前三个打分者头像。'] },
+      { kind: 'extension', items: ['新增 2027 羊年限时称号「喜气洋洋」：1 月 1 日至 1 月 30 日可领取，领取后永久拥有；未获得时显示灰色，点击提示「2027年羊年限时称号」。', '搓团新增回合特效与 3 秒展示：阵亡红框闪烁、攒气蓝框闪烁、碎防右上角玻璃碎裂、被攻击头像震动；自身对应屏幕边框闪烁、屏幕震动与右上角碎裂，特效与对局记录按头像从上到下依次展示。'] },
+      { kind: 'fix', items: ['合并上次未发布修复（搓团联机）：双方同时出小盾不再被误判成攒气，补上防御战报；已选目标可在技能阶段出招前切换；不同招式对撞不再重复命中；终结回合的历史记录不再重复；被禁用或非法的招式按攒气结算并给出提示。'] },
+    ],
+  },
+  ['v1.5.6', '开屏警示 —— 打开页面时显示 3 秒警示卡片（红色边框与三角感叹号）：不要在学校玩、不要对外宣传、务必用实名注册；3 秒后自动消失，不能手动关闭。'],
   ['v1.5.5', '排行榜与玩家主页 —— 标题下方新增「排行榜」，分 AI 榜和联机榜（按获胜次数排名），显示名次、昵称、真实姓名、班级、UID 与胜率，并可直接加好友；点击任意头像可查看对方主页（AI/联机游玩场次、胜利场次与胜率）。'],
   ['v1.5.4', '在线玩家 —— 标题下方显示当前在线人数，点开可查看全部在线玩家的昵称、真实姓名、班级与 UID，并一键加好友（需对方同意）；聊天页在好友昵称后显示真实姓名；访客只能看到人数，完整名单仅登录账户可见。'],
   ['v1.5.3', '好友入口与聊天整合 —— 底栏新增「好友」入口（五个按钮），移除顶栏的好友按钮；聊天不再弹出独立浮窗，点好友「聊天」直接进入好友页内的会话视图（可返回列表），聊天记录依旧不保存。'],
@@ -30,7 +47,7 @@ const online = {
   game: null, phase: 'waiting', pendingMe: false, opponent: null, msLeft: null,
   roundMs: 10000, history: [], loggedCount: 0, meName: '玩家', round: 0,
   reconnectTimer: null, reconnectDelay: 500, intentional: false, paused: false,
-  startedForGame: false,
+  startedForGame: false, fxMsLeft: 0, yourTargetSkipped: false,
 };
 // ===== 社交状态：好友列表由服务器持久化，聊天记录只保留在内存、不写入 localStorage =====
 const social = {
@@ -38,6 +55,89 @@ const social = {
   chats: {}, openChatUid: '', invite: null, pendingInvite: null,
   onlinePeople: [], onlineTotal: 0, profileUid: '',
 };
+// ===== 通知中心：按账号存在 localStorage，最多保留 50 条 =====
+const notices = { list: [], key: '' };
+function noticeKey() { return 'cuoshou_notices_v1_' + ((user.account && user.account.uid) || (guest.active ? 'guest' : 'none')); }
+function loadNotices() {
+  notices.key = noticeKey();
+  try { const raw = JSON.parse(localStorage.getItem(notices.key) || '[]'); notices.list = Array.isArray(raw) ? raw : []; }
+  catch (e) { notices.list = []; }
+  ensureUpdateNotice();
+  renderNoticeBell();
+  if (pageStack.includes('notice-page')) renderNoticePage();
+}
+function saveNotices() {
+  try { localStorage.setItem(notices.key, JSON.stringify(notices.list.slice(0, 50))); } catch (e) {}
+  renderNoticeBell();
+}
+function addNotice(item) {
+  if (!item) return;
+  notices.key = noticeKey();
+  if (item.id && notices.list.some(n => n.id === item.id)) return;
+  notices.list.unshift({ id: item.id || ('n' + Date.now() + Math.random().toString(36).slice(2, 7)), kind: item.kind || 'info', title: item.title || '', text: item.text || '', at: item.at || Date.now(), read: !!item.read, action: item.action || null });
+  if (notices.list.length > 50) notices.list.length = 50;
+  saveNotices();
+  if (pageStack.includes('notice-page')) renderNoticePage();
+}
+function ensureUpdateNotice() {
+  const id = 'update:' + APP_VERSION;
+  if (notices.list.some(n => n.id === id)) return;
+  const first = UPDATES[0];
+  const text = first && first.sections ? first.sections.map(s => UPDATE_KINDS[s.kind] + '：' + s.items.join(' ')).join('；') : '';
+  notices.list.unshift({ id, kind: 'update', title: '新版本 v' + APP_VERSION + ' 已发布', text: text.slice(0, 160), at: Date.now(), read: false, action: { type: 'update' } });
+  if (notices.list.length > 50) notices.list.length = 50;
+  saveNotices();
+}
+function unreadNotices() { return notices.list.filter(n => !n.read).length; }
+function renderNoticeBell() {
+  const dot = $('notice-dot');
+  if (!dot) return;
+  const n = unreadNotices();
+  dot.hidden = n === 0;
+  dot.textContent = n > 9 ? '9+' : (n ? String(n) : '');
+  const btn = $('nav-notice');
+  if (btn) btn.setAttribute('aria-label', n ? '通知，' + n + ' 条未读' : '通知');
+}
+function noticeTime(at) {
+  const d = new Date(at || Date.now());
+  const pad = n => String(n).padStart(2, '0');
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function openNoticePage() { renderNoticePage(); openSheet('notice-page'); }
+function noticeAction(n) {
+  if (!n || !n.action) return;
+  const a = n.action;
+  if (a.type === 'update') { showUpdateScreen(); return; }
+  if (a.type === 'friends') { closeSheet('notice-page'); openSheet('friends-page'); renderFriendsPage(); return; }
+  if (a.type === 'invite' && a.from && a.code) {
+    social.invite = { from: a.from, kind: a.kind === 'team' ? 'team' : 'duel', code: a.code };
+    closeSheet('notice-page'); renderSocial(); joinFromInvite(); return;
+  }
+}
+function renderNoticePage() {
+  const box = $('notice-body');
+  if (!box) return;
+  if (!notices.list.length) {
+    box.innerHTML = '<div class="hint">暂时没有通知。</div>';
+    return;
+  }
+  box.innerHTML = notices.list.map(n =>
+    '<button type="button" class="notice-item' + (n.read ? '' : ' unread') + '" data-nid="' + escapeHTML(n.id) + '">' +
+      '<span class="notice-kind kind-' + escapeHTML(n.kind) + '">' + (n.kind === 'update' ? '更新' : n.kind === 'friend' ? '好友' : n.kind === 'invite' ? '邀请' : '通知') + '</span>' +
+      '<span class="notice-main"><b>' + escapeHTML(n.title || '') + '</b><span>' + escapeHTML(n.text || '') + '</span></span>' +
+      '<span class="notice-time">' + noticeTime(n.at) + '</span>' +
+      (n.read ? '' : '<span class="notice-unread"></span>') +
+    '</button>'
+  ).join('');
+  box.querySelectorAll('.notice-item').forEach(el => {
+    el.onclick = () => {
+      const n = notices.list.find(x => x.id === el.dataset.nid);
+      if (!n) return;
+      n.read = true; saveNotices(); renderNoticePage();
+      noticeAction(n);
+    };
+  });
+}
 // 排行榜缓存（AI 榜 / 联机榜），打开页面时拉取最新数据
 const rank = { kind: 'ai', lists: { ai: null, online: null }, loading: false, error: '' };
 
@@ -54,6 +154,7 @@ const TITLES = [
   { name: '搓尊', desc: '获胜 AI 对战 100 次，获胜联机对战 20 次', req: ['获胜 AI 对战 100 次', '获胜联机对战 20 次'] },
   { name: '搓祖', desc: '获胜 AI 对战 150 次，获胜联机对战 30 次', req: ['获胜 AI 对战 150 次', '获胜联机对战 30 次'] },
   { name: '搓宗', desc: '获胜 AI 对战 200 次，获胜联机对战 50 次', req: ['获胜 AI 对战 200 次', '获胜联机对战 50 次'] },
+  { name: '喜气洋洋', desc: '2027年羊年限时称号', req: ['2027年1月1日–1月30日限时领取'], limited: true },
 ];
 const user = {
   token: (() => { try { return localStorage.getItem('cuoshou_session') || ''; } catch (e) { return ''; } })(),
@@ -69,6 +170,7 @@ function setSession(token, account) {
     else localStorage.removeItem('cuoshou_session');
   } catch (e) {}
   updateAccountUI();
+  loadNotices();
   if (changed) {
     if (pageStack.includes('friends-page')) renderFriendsPage();
     syncSocial();
@@ -166,15 +268,76 @@ function pageSwitchBlur() {
 function renderUpdateList() {
   const host = $('update-list');
   if (!host) return;
-  host.innerHTML = UPDATES.map(([ver, text]) => '<div class="up-ver">' + escapeHTML(ver) + '</div><p>' + escapeHTML(text) + '</p>').join('');
+  const latest = UPDATES[0];
+  const rest = UPDATES.slice(1);
+  let html = '';
+  if (latest && latest.sections) {
+    html += latest.sections.map(sec =>
+      '<div class="up-section"><div class="up-kind kind-' + sec.kind + '">' + escapeHTML(UPDATE_KINDS[sec.kind] || sec.kind) + '</div>' +
+      sec.items.map(t => '<p class="up-item">' + escapeHTML(t) + '</p>').join('') + '</div>'
+    ).join('');
+  }
+  html += rest.map(([ver, text]) => '<div class="up-ver">' + escapeHTML(ver) + '</div><p>' + escapeHTML(text) + '</p>').join('');
+  host.innerHTML = html;
   const title = $('update-title');
   if (title) title.textContent = '更新公告 · v' + APP_VERSION;
+  renderUpdateRating();
+}
+const updateRating = { loading: false, data: null, error: '' };
+async function loadUpdateRating() {
+  try {
+    const res = await api('/api/update/rating?version=v' + APP_VERSION);
+    if (res && res.ok) { updateRating.data = res; updateRating.error = ''; }
+    else updateRating.error = (res && res.error) || '评分加载失败。';
+  } catch (e) { updateRating.error = '无法连接服务器。'; }
+  renderUpdateRating();
+}
+function renderUpdateRating() {
+  const host = $('update-rating');
+  if (!host) return;
+  const d = updateRating.data;
+  const counts = d && Array.isArray(d.counts) ? d.counts : [0, 0, 0, 0, 0];
+  const mine = d ? d.mine : null;
+  const total = d && typeof d.total === 'number' ? d.total : counts.reduce((a, b) => a + b, 0);
+  const rows = RATING_OPTIONS.map(opt => {
+    const idx = opt.score - 1;
+    const n = counts[idx] || 0;
+    const pct = total ? Math.round(n / total * 100) : 0;
+    const on = mine === opt.score;
+    const avatars = (arr) => (Array.isArray(arr) ? arr : []).slice(0, 3).map(p =>
+      '<img class="rate-avatar' + (p.uid ? ' profile-link' : '') + '"' + (p.uid ? ' data-profile-uid="' + escapeHTML(p.uid) + '"' : '') + ' src="' + avatarSrc(p.avatar) + '" alt="' + escapeHTML(p.nickname || '') + '" title="' + escapeHTML(p.nickname || '') + '">'
+    ).join('');
+    const top = opt.score === 5 ? avatars(d && d.topAvatars) : '';
+    const bottom = opt.score === 1 ? avatars(d && d.bottomAvatars) : '';
+    return '<div class="rate-row' + (on ? ' on' : '') + '">' +
+      '<button type="button" class="rate-btn ' + opt.cls + '" data-score="' + opt.score + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + opt.label + '</button>' +
+      '<span class="rate-bar"><span class="rate-fill ' + opt.cls + '" style="width:' + pct + '%"></span></span>' +
+      '<span class="rate-count">' + n + '</span>' +
+      (top ? '<div class="rate-avatars">' + top + '</div>' : '') +
+      (bottom ? '<div class="rate-avatars">' + bottom + '</div>' : '') +
+      '</div>';
+  }).join('');
+  host.innerHTML = '<div class="rate-head"><b>这次更新怎么样？</b><span>' + (total ? '已有 ' + total + ' 人评分' + (d && d.average ? ' · 平均 ' + d.average + ' 分' : '') : '还没有人评分') + '</span></div>' +
+    rows + (updateRating.error ? '<div class="auth-error">' + escapeHTML(updateRating.error) + '</div>' : '') +
+    '<div class="rate-hint">' + (user.account ? '点击档位即可评分，可随时修改。' : '登录账户后才能评分。') + '</div>';
+  host.querySelectorAll('.rate-btn').forEach(b => {
+    b.onclick = async () => {
+      if (!user.account) { showToast('请先登录账户。', true); return; }
+      const score = Number(b.dataset.score);
+      const res = await api('/api/update/rating', { version: 'v' + APP_VERSION, score });
+      if (!res.ok) { showToast(res.error || '评分失败。', true); return; }
+      updateRating.data = res;
+      renderUpdateRating();
+      showToast('评分已提交');
+    };
+  });
 }
 function readUpdateHidden() {
   try { return localStorage.getItem('cuoshou_update_hidden_version') || ''; } catch (e) { return ''; }
 }
 function showUpdateScreen() {
   renderUpdateList();
+  if (!updateRating.data) loadUpdateRating();
   $('update-screen').hidden = false;
   document.body.classList.add('update-open');
 }
@@ -190,12 +353,12 @@ $('update-ignore').onclick = () => {
 $('update-screen').addEventListener('click', e => { if (e.target === $('update-screen')) hideUpdateScreen(); });
 $('show-update-btn').onclick = () => showUpdateScreen();
 if (readUpdateHidden() !== APP_VERSION) showUpdateScreen();
-// ===== 开屏警示卡片：显示 5 秒后自动消失，无法手动关闭 =====
+// ===== 开屏警示卡片：显示 3 秒后自动消失，无法手动关闭 =====
 {
   const notice = $('notice-screen');
   if (notice) {
     notice.hidden = false;
-    const t = setTimeout(() => { notice.hidden = true; }, 5000);
+    const t = setTimeout(() => { notice.hidden = true; }, 3000);
     t.unref?.();
   }
 }
@@ -277,10 +440,17 @@ function renderAccountPage() {
   }
   const s = a.stats || { aiPlayed: 0, aiWins: 0, onlinePlayed: 0, onlineWins: 0 };
   const unlocked = Array.isArray(a.unlockedTitles) ? a.unlockedTitles : TITLES.map(t => t.name);
+  const limited = Array.isArray(a.limitedTitles) ? a.limitedTitles : [];
   const curTitle = a.title || '';
   const stars = TITLES.map(t => {
-    const can = unlocked.includes(t.name);
+    const lim = t.limited ? limited.find(x => x.name === t.name) : null;
+    const can = unlocked.includes(t.name) || !!(lim && lim.owned);
     const cur = t.name === curTitle;
+    if (t.limited && !can) {
+      const claimable = !!(lim && lim.claimable);
+      return '<div class="title-row locked limited" data-limited="' + t.name + '"><div><b class="title-name">' + t.name + '</b><span>' + t.desc + '</span></div>' +
+        (claimable ? '<button type="button" class="btn title-claim" data-claim="' + t.name + '">领取</button>' : '<em>' + t.desc + '</em>') + '</div>';
+    }
     return '<div class="title-row' + (cur ? ' current' : '') + (can ? ' unlocked' : ' locked') + '"><div><b class="title-name' + (can ? ' title-tag' : '') + '">' + t.name + '</b><span>' + t.desc + '</span></div>' +
       (can ? '<button type="button" class="btn title-use' + (cur ? ' on' : '') + '" data-title="' + t.name + '"' + (cur ? ' disabled' : '') + '>' + (cur ? '当前使用' : '使用') + '</button>' : '<em>' + t.req.join(' · ') + '</em>') + '</div>';
   }).join('');
@@ -334,6 +504,20 @@ function renderAccountPage() {
     if (online.mode === 'online') render();
   };
   $('acc-body').querySelectorAll('.title-use').forEach(b => { b.onclick = () => setTitle(b.dataset.title); });
+  $('acc-body').querySelectorAll('.title-row.limited').forEach(row => {
+    row.onclick = () => showToast('2027年羊年限时称号');
+  });
+  $('acc-body').querySelectorAll('.title-claim').forEach(b => {
+    b.onclick = async e => {
+      if (e && e.stopPropagation) e.stopPropagation();
+      b.disabled = true;
+      const res = await api('/api/title/claim', { name: b.dataset.claim });
+      if (!res.ok) { b.disabled = false; showToast(res.error || '领取失败。', true); return; }
+      setSession(user.token, res.account);
+      renderAccountPage();
+      showToast('已领取限时称号：' + b.dataset.claim);
+    };
+  });
   $('acc-title-save').onclick = () => setTitle($('acc-title-input').value.trim());
   $('acc-title-auto').onclick = () => setTitle('');
   $('acc-form').addEventListener('submit', e => { e.preventDefault(); $('acc-save').click(); });
@@ -739,6 +923,7 @@ function handleSocialMessage(msg) {
       social.uid = msg.uid || '';
       social.friends = Array.isArray(msg.friends) ? msg.friends : [];
       social.requests = Array.isArray(msg.requests) ? msg.requests : [];
+      for (const r of social.requests) addNotice({ id: 'friendReq:' + r.uid, kind: 'friend', title: r.nickname + ' 申请加你为好友', text: '打开好友页同意或拒绝。', action: { type: 'friends' } });
       if (social.openChatUid && !friendByUid(social.openChatUid)) social.openChatUid = '';
       renderSocial();
       if (pageStack.includes('online-page')) renderOnlinePage();
@@ -756,6 +941,7 @@ function handleSocialMessage(msg) {
       if (msg.from) {
         showToast(msg.from.nickname + ' 申请加你为好友', false);
         if (!social.requests.some(r => r.uid === msg.from.uid)) social.requests.push(msg.from);
+        addNotice({ id: 'friendReq:' + msg.from.uid, kind: 'friend', title: msg.from.nickname + ' 申请加你为好友', text: '打开好友页同意或拒绝。', action: { type: 'friends' } });
         renderSocial();
       }
       return true;
@@ -786,6 +972,7 @@ function handleSocialMessage(msg) {
     case 'invite': {
       if (!msg.from || !msg.code) return true;
       social.invite = { from: msg.from, kind: msg.kind === 'team' ? 'team' : 'duel', code: msg.code };
+      addNotice({ id: 'invite:' + msg.from.uid + ':' + msg.code, kind: 'invite', title: msg.from.nickname + ' 邀请你' + (msg.kind === 'team' ? '搓团' : '对战'), text: '房间码 ' + msg.code + '，点击加入房间。', action: { type: 'invite', from: msg.from, kind: msg.kind, code: msg.code } });
       renderSocial();
       showToast(msg.from.nickname + ' 邀请你' + (msg.kind === 'team' ? '搓团' : '对战'));
       return true;
@@ -797,6 +984,9 @@ function handleSocialMessage(msg) {
   return false;
 }
 $('nav-account').onclick = () => { renderAccountPage(); openSheet('account-page'); };
+if ($('nav-notice')) $('nav-notice').onclick = openNoticePage;
+if ($('notice-readall')) $('notice-readall').onclick = () => { for (const n of notices.list) n.read = true; saveNotices(); renderNoticePage(); };
+loadNotices();
 if ($('online-count')) $('online-count').onclick = openOnlinePage;
 if ($('rank-open')) $('rank-open').onclick = () => openRankPage('ai');
 if ($('rank-tab-ai')) $('rank-tab-ai').onclick = () => { rank.kind = 'ai'; rank.error = ''; renderRankPage(); loadLeaderboard('ai'); };
@@ -871,6 +1061,20 @@ function addLog(cls, text, round) {
   d.innerHTML = '<span class="n">' + n + '</span>' + text;
   const log = $('log');
   log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+// 搓团战报逐条显示：每条按顺序延迟入场，不改动日志内容本身
+function addTeamLog(lines, round, animate) {
+  const log = $('log');
+  const list = Array.isArray(lines) ? lines : [lines];
+  list.forEach((html, i) => {
+    const d = document.createElement('div');
+    d.className = 'e log-seq' + (animate ? ' log-anim' : '');
+    const n = String(round != null ? round : (online.mode === 'online' ? (online.round || 0) : (S.round || 0))).padStart(2, '0');
+    d.innerHTML = '<span class="n">' + n + '</span>' + html;
+    if (animate) d.style.setProperty('--seq-delay', (i * 260) + 'ms');
+    log.appendChild(d);
+  });
   log.scrollTop = log.scrollHeight;
 }
 
@@ -1289,6 +1493,50 @@ const team = {
   myTarget: null, myMove: null, deadline: null, stageMs: TARGET_MS, active: false,
   profiles: {},
 };
+// ===== 搓团回合特效状态：卡片/屏幕特效按头像从上到下依次播放 3 秒 =====
+const FX_TOTAL_MS = 3000;
+const teamFx = { key: '', unit: {}, screen: {}, at: 0, until: 0, timer: null };
+function clearTeamFx() {
+  if (teamFx.timer) { clearTimeout(teamFx.timer); teamFx.timer = null; }
+  teamFx.key = ''; teamFx.unit = {}; teamFx.screen = {}; teamFx.at = 0; teamFx.until = 0;
+  if (online.mode === 'online') online.fxMsLeft = 0;
+  for (const c of ['fx-screen-death', 'fx-screen-charge', 'fx-screen-break', 'fx-screen-hit']) document.body.classList.remove(c);
+}
+function fxActive() { return teamFx.until > Date.now(); }
+function startTeamFx(entry, g, mySide, myId, profiles) {
+  if (!entry || !entry.events || !g) return;
+  const key = String(entry.round) + ':' + (entry.events.length);
+  if (teamFx.key === key && fxActive()) return;
+  clearTeamFx();
+  const unit = {};
+  const add = (id, kind) => { if (!id) return; if (!unit[id]) unit[id] = []; if (!unit[id].includes(kind)) unit[id].push(kind); };
+  for (const e of entry.events) {
+    if (e.type === 'charge') add(e.by, 'charge');
+    else if (e.type === 'shieldBreak') { add(e.target, 'break'); add(e.target, 'hit'); }
+    else if (e.type === 'blocked') add(e.target, 'hit');
+    else if (e.type === 'hit') { add(e.target, 'hit'); add(e.target, 'death'); }
+    else if (e.type === 'chopKill') { add(e.target, 'hit'); add(e.target, 'death'); }
+    else if (e.type === 'ambush') { add(e.target, 'hit'); add(e.target, 'death'); }
+    else if (e.type === 'teamClash') { add(e.a, 'hit'); add(e.b, 'hit'); }
+    else if (e.type === 'powerClash') { add(e.target, 'hit'); add(e.target, 'death'); }
+    else if (e.type === 'death') add(e.unit, 'death');
+  }
+  // 渲染顺序：我方侧从上到下，再敌方侧从上到下
+  const foe = mySide === 'A' ? 'B' : 'A';
+  const order = [];
+  for (const side of [mySide, foe]) for (const id of (g.sides && g.sides[side]) || []) if (!order.includes(id)) order.push(id);
+  for (const id of Object.keys(unit)) if (!order.includes(id)) order.push(id);
+  teamFx.key = key; teamFx.unit = unit; teamFx.at = Date.now(); teamFx.until = Date.now() + FX_TOTAL_MS;
+  const delay = id => Math.max(0, order.indexOf(id)) * 260;
+  teamFx.delay = delay;
+  const mine = unit[myId] || [];
+  if (mine.includes('death')) document.body.classList.add('fx-screen-death');
+  if (mine.includes('charge')) document.body.classList.add('fx-screen-charge');
+  if (mine.includes('break')) document.body.classList.add('fx-screen-break');
+  if (mine.includes('hit')) document.body.classList.add('fx-screen-hit');
+  if (timerBase) timerBase.at = performance.now() + FX_TOTAL_MS;
+  teamFx.timer = setTimeout(() => { clearTeamFx(); render(); }, FX_TOTAL_MS + 40);
+}
 function isTeamMode() { return online.mode === 'online' ? online.kind === 'team' : team.singleOn; }
 function teamSideIds(g, side) { return (g.sides[side] || []).filter(id => g.units[id]); }
 function teamAliveIds(g, side) { return teamSideIds(g, side).filter(id => g.units[id].alive); }
@@ -1361,7 +1609,8 @@ function singleTeamSubmitTarget(target) {
   const g = team.game;
   if (!g.units[team.playerId] || !g.units[team.playerId].alive) return;
   const myEnemies = teamTargets(g, team.playerId);
-  if (!myEnemies.includes(target)) return;
+  if (target !== null && !myEnemies.includes(target)) return;
+  if (team.stage === 'target' && fxActive()) return;
   if (team.stage === 'skill') {
     if (team.myMove) return;
     if (team.myTarget === target) return;
@@ -1376,7 +1625,7 @@ function singleTeamSubmitTarget(target) {
   team.stage = 'skill';
   team.stageMs = SKILL_MS; team.deadline = Date.now() + SKILL_MS;
   team.myMove = null;
-  addLog('r', '目标已确定：' + teamIdName(team.playerId) + ' → ' + teamIdName(target) + '。5 秒内选择技能。');
+  addLog('r', target ? '目标已确定：' + teamIdName(team.playerId) + ' → ' + teamIdName(target) + '。5 秒内选择技能。' : '跳过选目标：5 秒内选择技能。');
   render();
 }
 function singleTeamTimeout() {
@@ -1417,15 +1666,18 @@ function settleSingleTeam(playerMove) {
     (team.targetHist[id] = team.targetHist[id] || []).push(actions[id].target);
   }
   team.game = res.next;
-  const lines = describeTeamRound({ moves: actions, events: res.events, winner: res.winner, over: res.over, reason: 'play', round: before.round }, teamMySide(), teamProfiles(before), team.playerId);
-  addLog('', lines.join('<br>'), before.round);
+  const entry = { moves: res.actions || actions, targets: Object.fromEntries(Object.entries(res.actions || actions).map(([id, a]) => [id, a.target])), events: res.events, winner: res.winner, over: res.over, reason: 'play', round: before.round };
+  if (res.invalid && Object.keys(res.invalid).length) entry.invalid = res.invalid;
+  const lines = describeTeamRound(entry, teamMySide(), teamProfiles(before), team.playerId);
+  addTeamLog(lines, before.round, FX_TOTAL_MS > 0);
+  startTeamFx(entry, res.next, teamMySide(), team.playerId, teamProfiles(before));
   if (res.over) {
     team.active = false; team.deadline = null; stopTeamAuto();
     bumpAIStats(res.winner === teamMySide(), res.winner === 'draw');
     showBanner(res.winner === 'draw' ? '平局 · 双方全灭' : (res.winner === teamMySide() ? '搓团胜利！' : '搓团失败'), res.winner === teamMySide() ? 'win' : (res.winner === 'draw' ? 'draw' : 'lose'), true);
   } else {
     team.stage = 'target'; team.targets = {}; team.myTarget = null; team.myMove = null;
-    team.deadline = Date.now() + TARGET_MS; team.stageMs = TARGET_MS;
+    team.deadline = Date.now() + TARGET_MS + FX_TOTAL_MS; team.stageMs = TARGET_MS;
     planSingleTeamAI();
     $('banner').innerHTML = '';
     singleTeamAutoFlow();
@@ -1470,7 +1722,8 @@ function renderTeamBoard(g, profiles) {
       const enemy = !mine;
       const alive = u ? u.alive : true;
       const qi = u ? u.qi : 0;
-      const canPick = enemy && alive && !(g && g.over) && (onlineOn
+      const inFx = onlineOn ? (online.fxMsLeft > 0 || fxActive()) : fxActive();
+      const canPick = enemy && alive && !inFx && !(g && g.over) && (onlineOn
         ? online.phase === 'playing' && canTarget(id) && (stage === 'target' || (stage === 'skill' && !online.pendingMe))
         : team.active && canTarget(id) && (team.stage === 'target' || (team.stage === 'skill' && !team.myMove)));
       const chosen = selectedTarget === id;
@@ -1478,9 +1731,13 @@ function renderTeamBoard(g, profiles) {
       const statusText = alive ? (banned ? teamStatusText(u, g || { round: 1 }) : '') : '已阵亡';
       const name = prof.nickname || p.name || id;
       const label = name + '，' + qi + ' 气' + (statusText ? '，' + statusText : '') + (canPick ? '，点击选为目标' : '');
-      const cls = 'team-unit' + (alive ? '' : ' unit-dead') + (isMe ? ' unit-me' : '') + (canPick ? ' unit-targetable' : '') + (chosen ? ' unit-chosen' : '') + (banned ? ' unit-warn' : '');
-      return '<div class="' + cls + '" data-unit="' + id + '" role="button" tabindex="0" aria-label="' + escapeHTML(label) + '" title="' + escapeHTML(label) + '">' +
+      const fx = fxActive() && teamFx.unit[id] ? teamFx.unit[id] : [];
+      const fxCls = fx.map(k => ' fx-' + k).join('');
+      const fxDelay = fx.length && teamFx.delay ? ' style="--fx-delay:' + teamFx.delay(id) + 'ms"' : '';
+      const cls = 'team-unit' + (alive ? '' : ' unit-dead') + (isMe ? ' unit-me' : '') + (canPick ? ' unit-targetable' : '') + (chosen ? ' unit-chosen' : '') + (banned ? ' unit-warn' : '') + fxCls;
+      return '<div class="' + cls + '" data-unit="' + id + '" role="button" tabindex="0" aria-label="' + escapeHTML(label) + '" title="' + escapeHTML(label) + '"' + fxDelay + '>' +
         '<img class="team-unit-avatar' + (prof.uid ? ' profile-link' : '') + '"' + (prof.uid ? ' data-profile-uid="' + escapeHTML(prof.uid) + '"' : '') + ' src="' + avatarSrc(prof.avatar) + '" alt="">' +
+        (fx.includes('break') ? '<span class="fx-crack" aria-hidden="true"></span>' : '') +
         '<div class="team-unit-body">' +
           '<div class="team-unit-name"><b>' + escapeHTML(name) + '</b>' + (isMe ? '<span class="tag">我</span>' : '') + '</div>' +
           '<div class="team-unit-qi"><span class="qi-mini">' + qi + ' 气</span><span class="dots">' + dotsHTML(qi) + '</span></div>' +
@@ -1527,7 +1784,12 @@ function renderTeamMode() {
   const locked = onlineOn
     ? (online.phase !== 'playing' || online.paused || !online.ws || online.ws.readyState !== 1)
     : (!team.active || over);
-  const stageLock = stage === 'target' && !(onlineOn ? online.pendingMe : !!team.myTarget);
+  const inFx = onlineOn ? (online.fxMsLeft > 0) : fxActive();
+  const canSkip = stage === 'target' && !inFx && (onlineOn
+    ? (online.phase === 'playing' && online.active && !online.pendingMe && !!online.game && !!online.game.units[online.seat] && online.game.units[online.seat].alive)
+    : (team.active && !(team.game && team.game.units[team.playerId] && !team.game.units[team.playerId].alive)));
+  if ($('team-skip')) $('team-skip').hidden = !canSkip;
+  if ($('team-skip') && canSkip) $('team-skip').onclick = () => { if (onlineOn) sendTeamTarget(null); else singleTeamSubmitTarget(null); };
   const groups = { 'row-econ': ['charge', 'steal', 'chop'], 'row-atk': ['smallWave', 'bigWave', 'gun'], 'row-def': ['smallShield', 'fence'] };
   for (const gid in groups) {
     const wrap = $(gid); wrap.innerHTML = '';
@@ -1546,7 +1808,7 @@ function renderTeamMode() {
   }
   const round = g ? g.round : 0;
   $('round').textContent = lobby ? '等待开始' : (onlineOn && !online.active ? '等待开局' : '第 ' + round + ' 回合 · 搓团');
-  $('foot-text').textContent = lobby ? '等待房主开始' : (over || phase === 'over' ? '本局结束' : (stage === 'target' ? '选择目标' : '选择技能'));
+  $('foot-text').textContent = lobby ? '等待房主开始' : (over || phase === 'over' ? '本局结束' : (inFx ? '回合特效展示中…' : (stage === 'target' ? '选择目标（攒气/剁/小盾/栅栏可跳过）' : '选择技能')));
   if (onlineOn) updateTimerUI(); else updateTeamTimerUI();
 }
 function renderDuelHiddenForTeam() {
@@ -1579,10 +1841,13 @@ function fmtClock(ms) {
 }
 function renderTeamTimer() {
   const el = $('timer');
-  const left = Math.max(0, (team.deadline || 0) - Date.now());
   el.hidden = online.mode === 'online' || !team.active;
+  const now = Date.now();
+  let left, span;
+  if (fxActive()) { left = Math.max(0, teamFx.until - now); span = FX_TOTAL_MS; }
+  else { left = Math.max(0, (team.deadline || 0) - now); span = team.stageMs || TARGET_MS; }
   $('timer-num').textContent = fmtClock(left);
-  $('timer-fill').style.width = Math.max(0, Math.min(100, left / (team.stageMs || TARGET_MS) * 100)) + '%';
+  $('timer-fill').style.width = Math.max(0, Math.min(100, left / (span || TARGET_MS) * 100)) + '%';
   el.classList.toggle('low', left <= 3000);
 }
 function describeTeamRound(entry, mySide, profiles, myId) {
@@ -1601,11 +1866,12 @@ function describeTeamRound(entry, mySide, profiles, myId) {
   for (const e of entry.events || []) {
     if (e.type === 'charge') lines.push(name(e.by) + ' 攒气 +1。');
     // chargeBlocked 已由对应的 steal 事件说明
-    else if (e.type === 'steal') lines.push(e.gained ? name(e.by) + ' 偷到 ' + name(e.target) + ' 的攒气，+' + e.gained + ' 气（' + name(e.target) + ' 本次 +0）。' : name(e.by) + ' 偷 ' + name(e.target) + ' 未得手（0 气）。');
+    else if (e.type === 'steal') lines.push(e.target ? (e.gained ? name(e.by) + ' 偷到 ' + name(e.target) + ' 的攒气，+' + e.gained + ' 气（' + name(e.target) + ' 本次 +0）。' : name(e.by) + ' 偷 ' + name(e.target) + ' 未得手（0 气）。') : name(e.by) + ' 未选定目标，偷气未得手（0 气）。');
     else if (e.type === 'blocked') lines.push(name(e.by) + ' 的' + MOVES[e.move].name + '被' + name(e.target) + '的' + (e.def === 'fence' ? '栅栏' : '小盾') + '挡下。');
     else if (e.type === 'shieldBreak') lines.push('<span class="sp">' + name(e.by) + ' 的大波击碎了 ' + name(e.target) + ' 的小盾，3 回合内禁小盾（未击败）！</span>');
     else if (e.type === 'hit') lines.push('<span class="' + ((profiles && profiles[e.by] && profiles[e.by].side === mySide) ? 'win' : 'lose') + '">' + name(e.by) + ' 的' + MOVES[e.move].name + '命中 ' + name(e.target) + '！</span>');
     else if (e.type === 'chopKill') lines.push(name(e.by) + ' 剁死了正在偷气的 ' + name(e.target) + '！');
+    else if (e.type === 'ambush') lines.push('<span class="' + ((profiles && profiles[e.by] && profiles[e.by].side === mySide) ? 'win' : 'lose') + '">' + name(e.by) + ' 趁 ' + name(e.breaker) + ' 破盾之机偷袭 ' + name(e.target) + '，' + name(e.target) + ' 阵亡！</span>');
     else if (e.type === 'teamClash') lines.push('<span class="sp">' + name(e.a) + ' 与 ' + name(e.b) + ' 同招对撞（' + MOVES[e.move].name + '），双方气清零。</span>');
     else if (e.type === 'powerClash') lines.push('<span class="sp">' + name(e.by) + ' 的' + MOVES[e.win].name + '压过 ' + name(e.target) + ' 的' + MOVES[e.lose].name + '！</span>');
     else if (e.type === 'death') lines.push('<span class="' + ((profiles && profiles[e.unit] && profiles[e.unit].side === mySide) ? 'lose' : 'win') + '">' + name(e.unit) + ' 阵亡。</span>');
@@ -1613,7 +1879,7 @@ function describeTeamRound(entry, mySide, profiles, myId) {
     else if (e.type === 'bothEmpty') lines.push('<span class="sp">双方同时全灭（平局）。</span>');
     else if (e.type === 'teamEmpty') lines.push('<span class="sp">' + (e.side === mySide ? '我方' : '敌方') + '已无人在场。</span>');
   }
-  const decisive = (entry.events || []).some(e => ['charge', 'steal', 'blocked', 'shieldBreak', 'hit', 'chopKill', 'teamClash', 'powerClash'].includes(e.type));
+  const decisive = (entry.events || []).some(e => ['charge', 'steal', 'blocked', 'shieldBreak', 'hit', 'chopKill', 'ambush', 'teamClash', 'powerClash'].includes(e.type));
   if (moves && Object.keys(moves).length && !decisive && entry.reason === 'play') lines.push('<span class="sp">本回合双方均未交战（防御/未命中）。</span>');
   return lines;
 }
@@ -1621,9 +1887,10 @@ function sendTeamTarget(target) {
   if (online.mode !== 'online' || online.kind !== 'team') return;
   if (online.phase !== 'playing' || (online.stage !== 'target' && online.stage !== 'skill')) return;
   if (online.stage === 'skill' && online.pendingMe) return;
-  if (!online.game || !teamTargets(online.game, online.seat).includes(target)) return;
+  if (target !== null && (!online.game || !teamTargets(online.game, online.seat).includes(target))) return;
   if (!wsSend({ t: 'target', round: online.game.round, target })) { setNote('正在重新连接，请稍候再选目标…', 'bad'); return; }
   online.selectedTarget = target; online.yourTarget = target;
+  online.yourTargetSkipped = target === null;
   if (online.stage === 'target') online.pendingMe = true;
   render();
 }
@@ -1642,8 +1909,10 @@ function applyTeamRoom(msg) {
   online.units = msg.units || []; online.targets = msg.targets || null;
   online.phase = msg.phase || 'lobby'; online.game = msg.game || online.game;
   online.yourPending = !!msg.yourPending; online.yourTarget = msg.yourTarget || null;
+  online.yourTargetSkipped = !!msg.yourTargetSkipped;
   online.selectedTarget = msg.yourTarget || null;
   online.pendingMe = !!msg.yourPending;
+  online.fxMsLeft = msg.fxMsLeft || 0;
   online.msLeft = msg.msLeft; online.stageMs = msg.stageMs || TARGET_MS; online.roundMs = msg.stageMs || TARGET_MS;
   online.paused = !!msg.paused; online.history = Array.isArray(msg.history) ? msg.history : [];
   online.againMe = !!(msg.again && msg.again.you); online.againOpp = !!(msg.again && msg.again.count >= msg.again.total);
@@ -1668,6 +1937,10 @@ function applyTeamRoom(msg) {
     else if (!/房间已/.test($('net-note').textContent)) setNote('', '');
   }
   replayHistory();
+  if (online.fxMsLeft > 0) {
+    const last = online.history[online.history.length - 1];
+    if (last) startTeamFx(last, online.game, online.side, online.seat, teamProfiles(online.game));
+  }
   resetTimer(online.phase === 'playing' && !online.paused ? online.msLeft : null);
   render();
 }
@@ -1822,7 +2095,8 @@ function replayHistory() {
     const lines = online.kind === 'team'
       ? describeTeamRound(h, online.side, teamProfiles(online.game), online.seat)
       : describeRound(h.moves, h.events, online.seat, online.opponent ? (online.opponent.nickname || online.opponent.account) : '对手');
-    addLog('', lines.join('<br>'));
+    if (online.kind === 'team') addTeamLog(lines, h.round, online.fxMsLeft > 0 && i === online.history.length - 1);
+    else addLog('', lines.join('<br>'));
   }
   if (online.history.length > online.loggedCount) online.loggedCount = online.history.length;
   const last = online.history[online.history.length - 1];
@@ -1872,10 +2146,15 @@ function handleServer(msg) {
       if (online.kind === 'team') {
         online.stage = 'target'; online.targets = null; online.selectedTarget = null;
         online.selectedMove = null;
+        online.fxMsLeft = msg.fxMsLeft || 0;
       }
       online.msLeft = msg.msLeft;
       online.round = msg.state ? msg.state.round : online.round;
       if (msg.over) refreshAccount();
+      if (online.kind === 'team') {
+        replayHistory();
+        if (online.fxMsLeft > 0) startTeamFx(msg, msg.state || online.game, online.side, online.seat, teamProfiles(online.game));
+      }
       resetTimer(msg.over ? null : msg.msLeft);
       render();
       return;
@@ -1922,7 +2201,9 @@ function forgetSession() { try { localStorage.removeItem('cuoshou_room'); } catc
 // ===== 计时 =====
 let timerBase = null;
 function resetTimer(ms) {
-  timerBase = ms == null ? null : { ms: Math.max(0, ms), at: performance.now() };
+  // 特效展示期间计时先走特效倒计时，展示结束后再给完整的选目标时间
+  const fxRest = fxActive() ? Math.max(0, teamFx.until - Date.now()) : 0;
+  timerBase = ms == null ? null : { ms: Math.max(0, ms), at: performance.now() + fxRest };
   updateTimerUI();
 }
 function updateTimerUI() {
@@ -1938,10 +2219,13 @@ function updateTimerUI() {
     return;
   }
   if (!timerBase) timerBase = { ms: online.msLeft != null ? online.msLeft : online.roundMs, at: performance.now() };
-  const left = Math.max(0, timerBase.ms - (performance.now() - timerBase.at));
-  const secs = left / 1000;
+  const now = performance.now();
+  const inFxNow = online.kind === 'team' && fxActive();
+  const fxLeft = inFxNow ? Math.max(0, teamFx.until - Date.now()) : 0;
+  const left = inFxNow ? fxLeft : Math.max(0, timerBase.ms - Math.max(0, now - timerBase.at));
+  const denom = inFxNow ? FX_TOTAL_MS : ((online.kind === 'team' ? online.stageMs : online.roundMs) || 10000);
   $('timer-num').textContent = fmtClock(left);
-  $('timer-fill').style.width = Math.max(0, Math.min(100, left / ((online.kind === 'team' ? online.stageMs : online.roundMs) || 10000) * 100)) + '%';
+  $('timer-fill').style.width = Math.max(0, Math.min(100, left / denom * 100)) + '%';
   el.classList.toggle('low', left <= 3000);
   el.setAttribute('aria-label', '剩余 ' + fmtClock(left));
 }

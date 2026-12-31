@@ -98,10 +98,11 @@ export function planTeamRound(game, side, ctx = {}) {
       inc.smallWave += (di.smallWave || 0) * share;
       inc.bigWave += (di.bigWave || 0) * share;
       inc.gun += (di.gun || 0) * share;
-      inc.chop += (di.chop || 0) * share;
       inc.steal += (di.steal || 0) * share;
       inc.charge += (di.charge || 0) * share;
     }
+    // 剁是群攻，命中所有敌方偷气者，不按目标分摊
+    for (const id of myIds) incoming[id].chop += (di.chop || 0);
   }
   for (const id of myIds) incoming[id].total = Math.min(1, incoming[id].smallWave + incoming[id].bigWave + incoming[id].gun);
 
@@ -136,16 +137,19 @@ export function planTeamRound(game, side, ctx = {}) {
         if (lastMove === m) v -= 0.06; // 重复出招惩罚，减少单调与对撞
         if (v > 0.02) cand.push({ unit: id, kind: 'atk', target: t, move: m, value: v, kc });
       }
-      if (L.includes('chop')) {
-        const v = clamp01(di.steal || 0) * tv * 1.3;
-        if (v > 0.03) cand.push({ unit: id, kind: 'chop', target: t, move: 'chop', value: v});
-      }
       if (L.includes('steal')) {
         const gain = unitValue({ qi: Math.min(6, q + 2) }) - own;
         let v = clamp01(di.charge || 0) * (gain + 0.08) * (1 - chopOnMe) * 0.7 - chopOnMe * own * 0.6;
         if (lastMove === 'steal') v -= 0.07;
         if (v > 0.03) cand.push({ unit: id, kind: 'steal', target: t, move: 'steal', value: v });
       }
+    }
+    // 剁是群攻：评估所有敌方出偷的概率之和，不需要选目标
+    if (L.includes('chop')) {
+      let pSteal = 0;
+      for (const t of enemyIds) pSteal += clamp01((eIntent[t] || {}).steal || 0) * val(t);
+      const v = pSteal * 1.0;
+      if (v > 0.03) cand.push({ unit: id, kind: 'chop', target: enemyIds[0], move: 'chop', value: v });
     }
     if (L.includes('smallShield') && inc.smallWave > 0) {
       // 小盾免费挡小波：挡住还能让对手白费 1 气
@@ -188,8 +192,9 @@ export function planTeamRound(game, side, ctx = {}) {
       if (a.count >= 1 && c.kc < 0.55) continue;
       atkOn[c.target] = { count: a.count + 1, maxKc: Math.max(a.maxKc, c.kc) };
     } else if (c.kind === 'chop') {
-      if (chopOn.has(c.target)) continue;
-      chopOn.add(c.target);
+      // 群剁全队只出一人，避免多个单位同时浪费气
+      if (chopOn.size) continue;
+      chopOn.add(c.unit);
     } else if (c.kind === 'steal') {
       if ((stealOn[c.target] || 0) >= 2) continue;
       stealOn[c.target] = (stealOn[c.target] || 0) + 1;

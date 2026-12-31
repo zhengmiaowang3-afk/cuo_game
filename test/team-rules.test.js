@@ -34,20 +34,73 @@ test('team: 偷错目标只偷目标，目标未攒气偷到 0', () => {
   assert.ok(res.events.some(e => e.type === 'steal' && e.gained === 0));
 });
 test('team: 多人攻击同一目标，防具挡住所有人；大波破盾不杀，小盾同回合仍挡小波', () => {
+  // 只有一名敌人破盾（其余敌人没打同一个目标）→ 只破盾不杀
+  const game = g({ A: ['A1','A2'], B: ['B1'] }, { A1: { qi: 2 }, A2: { qi: 2 } });
+  const res = applyTeamRound(game, {
+    A1: { target: 'B1', move: 'bigWave' }, A2: { target: 'B1', move: 'bigWave' },
+    B1: { target: 'A1', move: 'smallShield' },
+  });
+  // A1 破盾、A2 也打同一目标 → 按偷袭规则 B1 死亡
+  assert.equal(res.next.units.B1.alive, false);
+  assert.ok(res.events.some(e => e.type === 'shieldBreak' && e.target === 'B1' && e.by === 'A1'));
+  assert.equal(res.events.filter(e => e.type === 'ambush' && e.target === 'B1').length, 1);
+  assert.equal(res.over, true);
+  // 单独一名敌人大波破盾：只破盾不杀
+  const solo = g({ A: ['A1'], B: ['B1'] }, { A1: { qi: 2 } });
+  const r1 = applyTeamRound(solo, { A1: { target: 'B1', move: 'bigWave' }, B1: { target: 'A1', move: 'smallShield' } });
+  assert.equal(r1.next.units.B1.alive, true);
+  assert.equal(r1.next.units.B1.ban, 4);
+  assert.equal(r1.events.filter(e => e.type === 'ambush').length, 0);
+  assert.equal(r1.over, false);
+  const shield = g({ A: ['A1','A2'], B: ['B1'] }, { A1: { qi: 1 }, A2: { qi: 1 }, B1: { qi: 1 } });
+  const r2 = applyTeamRound(shield, { A1: { target: 'B1', move: 'smallWave' }, A2: { target: 'B1', move: 'smallWave' }, B1: { target: 'A1', move: 'fence' } });
+  assert.equal(r2.next.units.B1.alive, true);
+  assert.equal(r2.events.filter(e => e.type === 'blocked').length, 2);
+});
+test('team: 偷袭 —— 一人碎防、另一人攻击同一目标则目标死亡', () => {
   const game = g({ A: ['A1','A2','A3'], B: ['B1'] }, { A1: { qi: 1 }, A2: { qi: 2 }, A3: { qi: 1 } });
   const res = applyTeamRound(game, {
     A1: { target: 'B1', move: 'smallWave' }, A2: { target: 'B1', move: 'bigWave' }, A3: { target: 'B1', move: 'smallWave' },
     B1: { target: 'A1', move: 'smallShield' },
   });
-  assert.equal(res.next.units.B1.alive, true);
-  assert.equal(res.next.units.B1.ban, 4);
-  assert.ok(res.events.some(e => e.type === 'shieldBreak' && e.target === 'B1'));
-  assert.equal(res.events.filter(e => e.type === 'blocked' && e.target === 'B1').length, 2);
-  assert.equal(res.over, false);
-  const shield = g({ A: ['A1','A2'], B: ['B1'] }, { A1: { qi: 1 }, A2: { qi: 1 }, B1: { qi: 1 } });
-  const r2 = applyTeamRound(shield, { A1: { target: 'B1', move: 'smallWave' }, A2: { target: 'B1', move: 'smallWave' }, B1: { target: 'A1', move: 'fence' } });
-  assert.equal(r2.next.units.B1.alive, true);
-  assert.equal(r2.events.filter(e => e.type === 'blocked').length, 2);
+  assert.equal(res.next.units.B1.alive, false);
+  assert.ok(res.events.some(e => e.type === 'ambush' && e.target === 'B1' && e.by === 'A1' && e.breaker === 'A2'));
+  assert.equal(res.events.filter(e => e.type === 'ambush' && e.target === 'B1').length, 2);
+  assert.equal(res.events.filter(e => e.type === 'death' && e.unit === 'B1').length, 1);
+  assert.equal(res.over, true);
+  assert.equal(res.winner, 'A');
+});
+test('team: 偷袭边界 —— 同一攻击者破盾不触发；第二发大波也触发；栅栏不触发；攻击被对撞取消不触发', () => {
+  const single = g({ A: ['A1'], B: ['B1'] }, { A1: { qi: 2 }, B1: { qi: 0 } });
+  const r1 = applyTeamRound(single, { A1: { target: 'B1', move: 'bigWave' }, B1: { target: 'A1', move: 'smallShield' } });
+  assert.equal(r1.next.units.B1.alive, true);
+  assert.equal(r1.events.filter(e => e.type === 'ambush').length, 0);
+  const doubleBig = g({ A: ['A1','A2'], B: ['B1'] }, { A1: { qi: 2 }, A2: { qi: 2 } });
+  const r2 = applyTeamRound(doubleBig, { A1: { target: 'B1', move: 'bigWave' }, A2: { target: 'B1', move: 'bigWave' }, B1: { target: 'A1', move: 'smallShield' } });
+  assert.equal(r2.next.units.B1.alive, false);
+  assert.equal(r2.events.filter(e => e.type === 'ambush').length, 1);
+  const fence = g({ A: ['A1','A2'], B: ['B1'] }, { A1: { qi: 1 }, A2: { qi: 2 }, B1: { qi: 1 } });
+  const r3 = applyTeamRound(fence, { A1: { target: 'B1', move: 'smallWave' }, A2: { target: 'B1', move: 'bigWave' }, B1: { target: 'A1', move: 'fence' } });
+  assert.equal(r3.next.units.B1.alive, true);
+  assert.equal(r3.events.filter(e => e.type === 'ambush').length, 0);
+  assert.equal(r3.events.filter(e => e.type === 'blocked').length, 2);
+});
+test('team: 无目标招式（攒气/剁/小盾/栅栏）忽略目标；剁群剁所有偷气敌人', () => {
+  const game = g({ A: ['A1','A2'], B: ['B1','B2'] });
+  const res = applyTeamRound(game, {
+    A1: { target: 'B1', move: 'chop' }, A2: { target: null, move: 'charge' },
+    B1: { target: 'A1', move: 'steal' }, B2: { target: 'A2', move: 'steal' },
+  });
+  assert.equal(res.next.units.B1.alive, false);
+  assert.equal(res.next.units.B2.alive, false);
+  assert.equal(res.events.filter(e => e.type === 'chopKill' && e.by === 'A1').length, 2);
+  assert.equal(res.actions.A1.target, null);
+  assert.equal(res.actions.A2.target, null);
+  assert.equal(res.next.units.A2.qi, 1);
+  const steal = g({ A: ['A1'], B: ['B1','B2'] });
+  const r2 = applyTeamRound(steal, { A1: { target: null, move: 'steal' }, B1: { target: 'A1', move: 'charge' }, B2: { target: 'A1', move: 'charge' } });
+  assert.equal(r2.actions.A1.target, 'B1');
+  assert.equal(r2.next.units.A1.qi, 2);
 });
 test('team: 枪不被小盾挡，击杀目标；大波不与栅栏破盾', () => {
   const game = g({ A: ['A1'], B: ['B1','B2'] }, { A1: { qi: 3 }, B1: { qi: 2 } });

@@ -7,7 +7,7 @@ const servers = [];
 async function startServer(env = {}) {
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: '/root/workspace',
-    env: { ...process.env, PORT: '0', TARGET_MS: '10000', SKILL_MS: '5000', ROUND_MS: '10000', RECONNECT_MS: '500', ROOM_IDLE_MS: '60000', ...env },
+    env: { ...process.env, PORT: '0', TARGET_MS: '10000', SKILL_MS: '5000', ROUND_MS: '10000', RECONNECT_MS: '500', ROOM_IDLE_MS: '60000', FX_MS: '0', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const port = await new Promise((resolve, reject) => {
