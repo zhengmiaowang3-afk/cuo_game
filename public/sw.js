@@ -1,10 +1,11 @@
 // 搓手对战 · Service Worker（PWA 离线壳）
-const VERSION = 'cuoshou-v1.7.0';
+const VERSION = 'cuoshou-v1.7.1-events-art';
 const SHELL = [
   '/', '/index.html', '/style.css', '/app.js', '/rules.js', '/team-ai.js',
   '/manifest.webmanifest', '/favicon.ico', '/icons/favicon-32.png',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-512-maskable.png',
   '/icons/apple-touch-icon.png',
+  '/events/sheep-fireworks.jpg', '/events/fireworks.jpg',
 ];
 self.addEventListener('install', event => {
   event.waitUntil(

@@ -190,13 +190,15 @@ function renderEventPage() {
   box.innerHTML = list.map(ev => {
     const stateText = EVENT_STATE_TEXT[ev.state] || '';
     const time = eventTimeText(ev.start) + ' – ' + eventTimeText(ev.end);
+    const art = ev.id === 'title-xixiyangyang' ? 'sheep-fireworks.jpg' : (ev.id === 'newyear2027' ? 'fireworks.jpg' : '');
+    const artHTML = art ? '<div class="event-art" aria-hidden="true"><img src="/events/' + art + '" alt="" loading="lazy"><span class="event-art-fade"></span></div>' : '';
     if (ev.kind === 'title') {
       const action = ev.owned ? '<span class="tag">已拥有</span>' : (ev.claimable ? '<button type="button" class="btn primary event-claim" data-claim="' + escapeHTML(ev.title) + '">领取称号</button>' : '<span class="tag">' + stateText + '</span>');
-      return '<div class="event-card" data-event="' + escapeHTML(ev.id) + '"><div class="event-head"><b>' + escapeHTML(ev.name) + '</b><span class="event-state state-' + ev.state + '">' + stateText + '</span></div>' +
+      return '<div class="event-card" data-event="' + escapeHTML(ev.id) + '">' + artHTML + '<div class="event-head"><b>' + escapeHTML(ev.name) + '</b><span class="event-state state-' + ev.state + '">' + stateText + '</span></div>' +
         '<p class="event-desc">' + escapeHTML(ev.desc) + '</p><p class="event-time">' + time + '</p>' +
         '<div class="event-actions">' + action + '</div></div>';
     }
-    return '<button type="button" class="event-card event-link" data-open-event="' + escapeHTML(ev.id) + '"><div class="event-head"><b>' + escapeHTML(ev.name) + '</b><span class="event-state state-' + ev.state + '">' + stateText + '</span></div>' +
+    return '<button type="button" class="event-card event-link" data-open-event="' + escapeHTML(ev.id) + '">' + artHTML + '<div class="event-head"><b>' + escapeHTML(ev.name) + '</b><span class="event-state state-' + ev.state + '">' + stateText + '</span></div>' +
       '<p class="event-desc">' + escapeHTML(ev.desc) + '</p><p class="event-time">' + time + '</p>' +
       '<div class="event-actions"><span class="tag">查看搓手排名</span></div></button>';
   }).join('');
